@@ -448,3 +448,12 @@ histories and summaries are identical, and on recorded residual sequences for th
   the reference histories and replica cases of `test/data/golden/`) and the tests that replayed them, the tests of
   sGS-ADMM, of the hybrid mode and of Monitor1. New golden data: the balance_freeze trajectories of 8fd203c on two
   recorded residual sequences (`test/data/golden/balance_freeze_changes_*.csv`, `residuals_*.csv`).
+
+## Fix (2026-12-04): cuSPARSE buffers above 2 GiB
+
+The five cuSPARSE work buffers of the setup (the CSC-to-CSR conversion of At, the two SpMVs, the two sparse dot
+products) are allocated with their `size_t` byte counts (`allocate_size_t`) instead of through `allocate`'s `int`,
+which wrapped above 2 GiB into a request of about 1.8e19 bytes and an "out of memory" error on an empty GPU. Found on
+FAU sh2d_r4_N10 (5.8 million constraints, 1.4e8 nonzeros of At: the conversion buffer is 2.3 GB), which now runs
+(28 GB of device memory after the setup, on an H200). Every allocation below 2 GiB is the same as before, so the
+iterates of every problem that ran before are unchanged.

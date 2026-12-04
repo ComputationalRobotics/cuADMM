@@ -148,7 +148,9 @@ void SDPSolver::init(
 
     /* convert the At matrix from CSC to CSR format */
     this->CSCtoCSR_At2A_buffer_size = CSC_to_CSR_get_buffersize_cusparse(this->cusparseH, this->At_csc, this->At_csr);
-    this->CSCtoCSR_At2A_buffer.allocate(GPU0, CSCtoCSR_At2A_buffer_size, true);
+    // the cuSPARSE buffer sizes are size_t bytes: allocate_size_t, since allocate's int wraps above 2 GiB (the
+    // conversion buffer of At is about 16 bytes per nonzero, 2.3 GB for the 1.4e8 nonzeros of FAU sh2d_r4_N10)
+    this->CSCtoCSR_At2A_buffer.allocate_size_t(GPU0, CSCtoCSR_At2A_buffer_size, true);
     CSC_to_CSR_cusparse(this->cusparseH, this->At_csc, this->At_csr, this->CSCtoCSR_At2A_buffer);
     // B2: the copies of At_csc into A_csr run on the non-blocking flex streams and must see the normalized values:
     // an event on the default stream orders them after get_normA (and after the CSC-to-CSR conversion)
@@ -293,10 +295,10 @@ void SDPSolver::init(
 
     // retrieve buffer sizes and allocate
     this->SpMV_Aty_buffer_size = SpMV_get_buffersize_cusparse(this->cusparseH, this->At_csr, this->y, this->Aty, 1.0, 0.0);
-    this->SpMV_Aty_buffer.allocate(GPU0, this->SpMV_Aty_buffer_size, true);
+    this->SpMV_Aty_buffer.allocate_size_t(GPU0, this->SpMV_Aty_buffer_size, true);
     SpMV_cusparse(this->cusparseH, this->At_csr, this->y, this->Aty, 1.0, 0.0, this->SpMV_Aty_buffer);
     this->SpMV_AX_buffer_size = SpMV_get_buffersize_cusparse(this->cusparseH, this->A_csr, this->X, this->Rp, -1.0, 0.0);
-    this->SpMV_AX_buffer.allocate(GPU0, this->SpMV_AX_buffer_size, true);
+    this->SpMV_AX_buffer.allocate_size_t(GPU0, this->SpMV_AX_buffer_size, true);
     SpMV_cusparse(this->cusparseH, this->A_csr, this->X, this->Rp, -1.0, 0.0, this->SpMV_AX_buffer);
 
     //
@@ -312,10 +314,10 @@ void SDPSolver::init(
     this->errRd = this->Rdorg.get_norm(this->cublasH) / this->norm_Corg;
     this->maxfeas = max(this->errRp, this->errRd);
     this->SpVV_CtX_buffer_size = SparseVV_get_buffersize_cusparse(this->cusparseH, this->C, this->X);
-    this->SpVV_CtX_buffer.allocate(GPU0, this->SpVV_CtX_buffer_size, true);
+    this->SpVV_CtX_buffer.allocate_size_t(GPU0, this->SpVV_CtX_buffer_size, true);
     this->pobj = SparseVV_cusparse(this->cusparseH, this->C, this->X, this->SpVV_CtX_buffer) * this->objscale;
     this->SpVV_bty_buffer_size = SparseVV_get_buffersize_cusparse(this->cusparseH, this->b, this->y);
-    this->SpVV_bty_buffer.allocate(GPU0, this->SpVV_bty_buffer_size, true);
+    this->SpVV_bty_buffer.allocate_size_t(GPU0, this->SpVV_bty_buffer_size, true);
     this->dobj = SparseVV_cusparse(this->cusparseH, this->b, this->y, this->SpVV_bty_buffer) * this->objscale;
     this->relgap = abs(this->pobj - this->dobj) / (1 + abs(this->pobj) + abs(this->dobj));
 
