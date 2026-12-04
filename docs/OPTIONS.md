@@ -16,8 +16,21 @@ Generated from the option table of `src/options/options.cc` (`cuadmm_exe --print
 | `penalty.freeze_iteration` | `--freeze-iteration` | int | `10000` | sigma keeps its current value from this iteration on (balance_freeze) |
 | `linsys.backend` | `--backend` | enum (auto, cholmod, cudss, dense) | `auto` | normal-equation backend: auto = cholmod (CHOLMOD on the host; a dense factor on the GPU when it fits), dense (cuSOLVER Cholesky on the device), cudss (cuDSS, when compiled in) |
 | `linsys.regularization` | `--regularization` | double | `1e-15` | added to the diagonal of AA^T |
-| `linsys.presolve` | `--presolve` | bool | `false` | remove dependent constraint rows before the factorization |
+| `linsys.presolve` | `--linsys-presolve` | bool | `false` | remove dependent constraint rows before the factorization (the dependent-row step of presolve.enabled alone) |
 | `linsys.memory_fraction` | `--memory-fraction` | double | `0.25` | budget of a dense factor as a fraction of free memory |
+| `presolve.enabled` | `--presolve` | bool | `false` | presolve (exact reductions, ported from cuSKY): empty, duplicate and dependent rows removed, facial reduction (constraints <A_i, X> = 0 with A_i semidefinite), PSD blocks split into index classes (aggregate sparsity; constraints entirely between classes removed); the solution is mapped back (postsolve) and measured on the problem as read |
+| `presolve.empty_rows` | `--presolve-empty-rows` | bool | `true` | remove constraints without entries (b = 0) |
+| `presolve.duplicate_rows` | `--presolve-duplicate-rows` | bool | `true` | remove constraints that are multiples of another (exact, or to 4 ulps) |
+| `presolve.dependent_rows` | `--presolve-dependent-rows` | bool | `true` | remove linearly dependent constraints (peeling, then CHOLMOD on the core) |
+| `presolve.facial_reduction` | `--presolve-facial-reduction` | bool | `true` | facial reduction on constraints <A_i, X> = 0 with A_i semidefinite |
+| `presolve.split_blocks` | `--presolve-split-blocks` | bool | `true` | split PSD blocks along the components of their aggregate sparsity pattern; remove unused indices |
+| `presolve.sign_symmetry` | `--presolve-sign-symmetry` | bool | `true` | with presolve.split_blocks: split PSD blocks further into the finest index classes such that every constraint lies within them or entirely between them (b = 0), and remove the latter (cuSKY's sign symmetry, generalized) |
+| `presolve.max_passes` | `--presolve-max-passes` | int | `20` | passes of the reductions (the depth of the facial reduction) |
+| `presolve.fr_max_support` | `--presolve-fr-max-support` | int | `64` | largest support of a non-diagonal facial certificate (eigenvalue test and face basis) |
+| `presolve.fr_max_fill` | `--presolve-fr-max-fill` | double | `1.25` | a face with an orthonormal basis change is substituted only while nnz(A) grows by at most this factor |
+| `presolve.dependent_max_lnz` | `--presolve-dependent-max-lnz` | double | `4e8` | the dependent-row factorization is skipped above this many nonzeros of its factor |
+| `presolve.dual_delta` | `--presolve-dual-delta` | double | `0` | dual recovery of the faces: the dual slack is made semidefinite up to delta (1 + the largest absolute entry of C) per level of faces; 0: chosen from algorithm.tol (a tenth of it over the levels, then larger or smaller by the cone violation and rounding the recovery leaves) |
+| `presolve.check_original` | `--presolve-check-original` | bool | `true` | stop only when the residuals of the problem as read (after the postsolve) and the cone violation of the recovered dual slack meet algorithm.tol |
 | `certificate.block_bounds` | `--block-bounds` | double_list | `none` | per-block bounds R_b of the certified lower bound (comma-separated, one per block; a negative entry: no bound for that block, the bound is then unavailable) |
 | `certificate.trace_bound` | `--trace-bound` | double | `none` | the same bound R for every block (paper eq. 30) |
 | `certificate.trace_bound_scale` | `--trace-bound-scale` | double | `none` | R_b = f n_b for PSD blocks of size n_b, f for the entries of l and u blocks |

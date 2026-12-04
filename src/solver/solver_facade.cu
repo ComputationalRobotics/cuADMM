@@ -30,12 +30,15 @@
 #ifdef CUADMM_HAVE_CUDSS
 #include "linsys/direct/cudss/cudss_solver.h"
 #endif
+#include "presolve/presolve.h"
 #include "problem/presolve.h"
 #include "termination/certificate.h"
 
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <functional>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -77,6 +80,11 @@ struct Solver::Impl
     std::unique_ptr<problem::RowMap> row_map; // the presolve's row map when rows were removed (Phase 7)
     int presolve_removed = 0;
     std::string presolve_message;
+    // the presolve (presolve.enabled): the postsolve record and the problem as read when the presolve changed it
+    bool presolve_ran = false;
+    presolve::Report presolve_report;
+    std::shared_ptr<const presolve::Postsolve> post;
+    std::unique_ptr<ProblemData> original;
     std::vector<std::shared_ptr<report::IterationObserver>> observers;
     std::unique_ptr<admm::PenaltyPolicy> penalty; // built at setup from the options; reset at every solve
     std::unique_ptr<cone::ConeProduct> cones;      // the product cone of the problem (Phase 5), on the engine's tiers
@@ -124,6 +132,100 @@ std::string validation_csv(const SDPSolver &s)
     return f.str();
 }
 
+// the tolerance the dual recovery of the presolve's faces is made for: the tightest one the stop tests (with the
+// external validation: its tolerance and the strict DIMACS one; else algorithm.tol)
+double recovery_tol(const SolverOptions &o)
+{
+    if (o.validation.interval <= 0)
+        return o.algorithm.tol;
+    const double vt = o.validation.tol > 0.0 ? o.validation.tol : o.algorithm.tol;
+    return o.validation.strict_dimacs_tol > 0.0 ? std::min(vt, o.validation.strict_dimacs_tol) : vt;
+}
+
+// the current iterate of the engine on the host, unscaled to the original units of the problem it solves
+void host_iterate(SDPSolver &e, std::vector<double> &X, std::vector<double> &y, std::vector<double> &S)
+{
+    CHECK_CUDA(cudaDeviceSynchronize());
+    X.resize(std::size_t(e.vec_len));
+    S.resize(std::size_t(e.vec_len));
+    y.resize(std::size_t(e.con_num));
+    std::vector<double> nA(std::size_t(e.con_num));
+    CHECK_CUDA(cudaMemcpy(X.data(), e.X.vals, sizeof(double) * e.vec_len, cudaMemcpyDeviceToHost));
+    CHECK_CUDA(cudaMemcpy(y.data(), e.y.vals, sizeof(double) * e.con_num, cudaMemcpyDeviceToHost));
+    CHECK_CUDA(cudaMemcpy(S.data(), e.S.vals, sizeof(double) * e.vec_len, cudaMemcpyDeviceToHost));
+    CHECK_CUDA(cudaMemcpy(nA.data(), e.normA.vals, sizeof(double) * e.con_num, cudaMemcpyDeviceToHost));
+    for (int i = 0; i < e.vec_len; i++)
+    {
+        X[std::size_t(i)] *= e.bscale;
+        S[std::size_t(i)] *= e.Cscale;
+    }
+    for (int j = 0; j < e.con_num; j++)
+        y[std::size_t(j)] = y[std::size_t(j)] / nA[std::size_t(j)] * e.Cscale;
+}
+
+/// The internal KKT rule on the reduced problem, with the stop decided on the problem as read: when the internal
+/// residual crosses its target, the iterate is mapped back (postsolve) and measured on the problem as read; the
+/// solve stops when those residuals meet the tolerance, else the internal target is lowered and the solve goes on.
+class PresolveKktRule final : public termination::StoppingRule
+{
+public:
+    PresolveKktRule(double tol, double time_limit_s, std::function<presolve::Residuals()> original, bool verbose)
+        : tol_(tol), internal_tol_(tol), time_limit_(time_limit_s), original_(std::move(original)), verbose_(verbose)
+    {
+    }
+    std::string_view name() const override { return "internal_kkt_as_read"; }
+    bool keeps_converged_iterate() const override { return true; } // the iterate that passed the check is returned
+    std::optional<termination::StopDecision> check(int done, const admm::KktResiduals &r, double elapsed_s, bool at_cap) override
+    {
+        if (!r.finite())
+            throw std::runtime_error("non-finite KKT residuals at iteration " + std::to_string(done) + ": errRp = " + std::to_string(r.eta_p) +
+                                     ", errRd = " + std::to_string(r.eta_d) + ", pobj = " + std::to_string(r.pobj) + ", dobj = " + std::to_string(r.dobj));
+        termination::StopDecision d;
+        if (r.eta() < internal_tol_ && done >= next_check_)
+        {
+            const presolve::Residuals o = original_();
+            checks++;
+            if (o.kkt() < tol_)
+            {
+                d.reason = "internal_kkt";
+                d.message = "Solver ended: converged (the residuals of the problem as read meet the tolerance)";
+                d.converged = true;
+                return d;
+            }
+            failures++;
+            const double ratio = o.kkt() / std::max(r.eta(), 1e-300);
+            const double next = std::max(std::min(0.5 * internal_tol_, 0.9 * tol_ / ratio), 1e-3 * tol_);
+            if (verbose_)
+                printf(" presolve: internal KKT %.2e < %.2e at iteration %d, but the problem as read has %.2e (eta_p %.1e eta_d %.1e eta_g %.1e, "
+                       "cone violation of the recovered S %.1e): continuing to an internal %.2e\n",
+                       r.eta(), internal_tol_, done, o.kkt(), o.eta_p, o.eta_d, o.eta_g, o.cone_s, next);
+            internal_tol_ = next;
+            next_check_ = done + std::max(10, done / 10); // at most one postsolve per tenth of the iterations once the target is low
+        }
+        if (at_cap)
+        {
+            d.reason = "max_iter";
+            d.message = "Solver ended: maximum iteration reached";
+            return d;
+        }
+        if (elapsed_s > time_limit_)
+        {
+            d.reason = "time_limit";
+            d.message = "Solver ended: time limit reached";
+            d.time_limit = true;
+            return d;
+        }
+        return std::nullopt;
+    }
+    int checks = 0, failures = 0;
+
+private:
+    double tol_, internal_tol_, time_limit_;
+    int next_check_ = 0;
+    std::function<presolve::Residuals()> original_;
+    bool verbose_;
+};
+
 } // namespace
 
 Solver::Solver(SolverOptions options) : impl_(new Impl)
@@ -145,12 +247,52 @@ std::string Solver::linsys_backend() const
     return impl_->linsys_name;
 }
 
-void Solver::setup(const ProblemData &problem)
+void Solver::setup(const ProblemData &problem_as_read)
 {
     Impl &im = *impl_;
     const SolverOptions &o = im.options;
-    problem.validate();
+    problem_as_read.validate();
     im.penalty = admm::make_penalty_policy(o.penalty); // validates the policy parameters
+
+    // the presolve (presolve.enabled): the engine solves the reduced problem; the problem as read is kept for the
+    // postsolve, the residuals that are reported and the external validation
+    im.presolve_ran = false;
+    im.presolve_report = presolve::Report();
+    im.post.reset();
+    im.original.reset();
+    presolve::Result presolved;
+    if (o.presolve.enabled)
+    {
+        presolve::Options po;
+        po.empty_rows = o.presolve.empty_rows;
+        po.duplicate_rows = o.presolve.duplicate_rows;
+        po.dependent_rows = o.presolve.dependent_rows;
+        po.facial_reduction = o.presolve.facial_reduction;
+        po.split_blocks = o.presolve.split_blocks;
+        po.sign_symmetry = o.presolve.sign_symmetry;
+        po.max_passes = o.presolve.max_passes;
+        po.fr_max_support = o.presolve.fr_max_support;
+        po.fr_max_fill = o.presolve.fr_max_fill;
+        po.dependent_max_lnz = o.presolve.dependent_max_lnz;
+        po.dual_delta = o.presolve.dual_delta;
+        po.regularization = std::max(o.linsys.regularization, 1e-300);
+        po.verbosity = o.output.verbosity;
+        presolved = presolve::run(problem_as_read, po);
+        im.presolve_ran = true;
+        im.presolve_report = presolved.report;
+        if (o.output.verbosity >= 1)
+        {
+            for (const std::string &line : presolved.report.lines)
+                std::cout << " presolve: " << line << std::endl;
+            std::cout << " " << presolved.report.summary() << std::endl;
+        }
+        if (presolved.report.changed)
+        {
+            im.post = presolved.postsolve;
+            im.original.reset(new ProblemData(problem_as_read));
+        }
+    }
+    const ProblemData &problem = im.post ? presolved.reduced : problem_as_read;
 
     // 32-bit arrays of the engine
     im.vec_len = checked_int(problem.vec_len(), "vec_len");
@@ -276,6 +418,44 @@ void Solver::setup(const ProblemData &problem)
     e.validation.checkpoint_iterations = o.validation.checkpoint_iterations;
     e.validation.strict_dimacs_tol = o.validation.strict_dimacs_tol;
     e.dimacs_kinds = problem.source.dimacs_kinds;
+    e.validation_lift = nullptr;
+    if (im.post && o.validation.interval > 0)
+    {
+        // the external validation measures the problem as read: its own validator on that data, and the lift of
+        // every snapshot of the reduced problem (the checkpoints and the final snapshot are written as read too)
+        const ProblemData &Q = *im.original;
+        const int qn = checked_int(Q.vec_len(), "vec_len (as read)"), qm = checked_int(Q.num_constraints(), "the number of constraints (as read)");
+        checked_int(Q.At.nnz(), "nnz(At) (as read)");
+        std::vector<int> qcp(Q.At.colptr.begin(), Q.At.colptr.end()), qri(Q.At.rowind.begin(), Q.At.rowind.end());
+        std::vector<int> qbi(Q.b.index.begin(), Q.b.index.end()), qci(Q.C.index.begin(), Q.C.index.end()), qsizes;
+        std::vector<char> qtypes;
+        for (const ConeSpec &c : Q.cones)
+        {
+            qtypes.push_back(cone_code(c.kind));
+            qsizes.push_back(checked_int(c.size, "a cone size (as read)"));
+        }
+        e.external_validator.reset(new ExternalValidator(qn, qm, qcp.data(), qri.data(), Q.At.val.data(), static_cast<int>(qbi.size()), qbi.data(),
+                                                         Q.b.val.data(), static_cast<int>(qci.size()), qci.data(), Q.C.val.data(), qtypes, qsizes));
+        if (!Q.source.dimacs_kinds.empty())
+            e.external_validator->set_dimacs_kinds(Q.source.dimacs_kinds);
+        const std::shared_ptr<const presolve::Postsolve> post = im.post;
+        const double vtol = recovery_tol(o);
+        e.validation_lift = [post, vtol](std::vector<double> &X, std::vector<double> &y, std::vector<double> &S)
+        {
+            presolve::Iterate L = post->lift_scored(X, y, S, vtol);
+            X.swap(L.X);
+            y.swap(L.y);
+            S.swap(L.S);
+        };
+        // the engine's host copies of the reduced data are not needed by this validator
+        std::vector<int>().swap(e.host_At_col_ptrs);
+        std::vector<int>().swap(e.host_At_row_ids);
+        std::vector<double>().swap(e.host_At_vals);
+        std::vector<int>().swap(e.host_b_idx);
+        std::vector<double>().swap(e.host_b_vals);
+        std::vector<int>().swap(e.host_C_idx);
+        std::vector<double>().swap(e.host_C_vals);
+    }
     if (!o.validation.checkpoint_dir.empty() || !o.validation.final_save_dir.empty())
     {
         const std::string checkpoint_dir = o.validation.checkpoint_dir, final_dir = o.validation.final_save_dir;
@@ -340,6 +520,20 @@ SolveResult Solver::solve(const WarmStart *warm_start)
     SDPSolver &e = *im.engine;
 
     bool rescale = !im.first_solve;
+    WarmStart restricted; // the presolve: the warm start (as read) restricted to the reduced problem
+    if (warm_start && im.post)
+    {
+        if (static_cast<std::int64_t>(warm_start->X.size()) != im.post->vec_len_original ||
+            static_cast<std::int64_t>(warm_start->S.size()) != im.post->vec_len_original ||
+            static_cast<std::int64_t>(warm_start->y.size()) != im.post->m_original)
+            throw std::invalid_argument("warm start sizes do not match the problem");
+        presolve::Iterate r = im.post->restrict(presolve::Iterate{warm_start->X, warm_start->y, warm_start->S});
+        restricted.X.swap(r.X);
+        restricted.y.swap(r.y);
+        restricted.S.swap(r.S);
+        restricted.sigma = warm_start->sigma;
+        warm_start = &restricted;
+    }
     if (warm_start)
     {
         if (static_cast<int>(warm_start->X.size()) != im.vec_len || static_cast<int>(warm_start->S.size()) != im.vec_len ||
@@ -372,8 +566,29 @@ SolveResult Solver::solve(const WarmStart *warm_start)
     admm::AdmmState state(e, *im.cones);
     termination::BestIterateTracker tracker(e);
     std::unique_ptr<termination::StoppingRule> rule;
+    PresolveKktRule *presolve_rule = nullptr;
     if (o.validation.interval > 0)
         rule.reset(new termination::ValidatedRule(e, o.algorithm.tol, o.algorithm.time_limit));
+    else if (im.post && o.presolve.check_original)
+    {
+        const presolve::Postsolve *post = im.post.get();
+        const ProblemData *orig = im.original.get();
+        SDPSolver *eng = &e;
+        presolve_rule = new PresolveKktRule(
+            o.algorithm.tol, o.algorithm.time_limit,
+            [post, orig, eng, tol = o.algorithm.tol]()
+            {
+                std::vector<double> X, y, S;
+                host_iterate(*eng, X, y, S);
+                presolve::LiftInfo info;
+                const presolve::Iterate L = post->lift_scored(X, y, S, tol, &info);
+                presolve::Residuals res = presolve::residuals(*orig, L.X, L.y, L.S);
+                res.cone_s = post->recovery_violation(info);
+                return res;
+            },
+            o.output.verbosity >= 1);
+        rule.reset(presolve_rule);
+    }
     else
         rule.reset(new termination::InternalKktRule(o.algorithm.tol, o.algorithm.time_limit));
     report::ObserverSet observers;
@@ -416,19 +631,72 @@ SolveResult Solver::solve(const WarmStart *warm_start)
     r.best.eta_g = e.relgap;
     r.best.pobj = e.pobj;
     r.best.dobj = e.dobj;
+    r.reduced_eta_p = e.errRp;
+    r.reduced_eta_d = e.errRd;
+    r.reduced_eta_g = e.relgap;
+    double cone_violation_x = e.errPSD_X, cone_violation_s = e.errPSD_S;
+    if (im.post)
+    {
+        // the postsolve: the returned iterate of the reduced problem mapped back and measured on the problem as read
+        const auto t_post = std::chrono::steady_clock::now();
+        presolve::LiftInfo info;
+        presolve::Iterate L = im.post->lift_scored(r.best.X, r.best.y, r.best.S, recovery_tol(o), &info);
+        const presolve::Residuals ro = presolve::residuals(*im.original, L.X, L.y, L.S);
+        r.best.X.swap(L.X);
+        r.best.y.swap(L.y);
+        r.best.S.swap(L.S);
+        r.best.eta_p = ro.eta_p;
+        r.best.eta_d = ro.eta_d;
+        r.best.eta_g = ro.eta_g;
+        r.best.pobj = ro.pobj;
+        r.best.dobj = ro.dobj;
+        // the cone violations on the problem as read, relative to its 1 + ||b|| and 1 + ||C||: off the faces the
+        // lifted X and S have the eigenvalues of the reduced blocks (and zeros: the maps are orthonormal or index
+        // selections), on the faces S is the recovered one (by interlacing its smallest eigenvalue is at most that of
+        // the reduced S on the face, so the minimum of the two is exact when every face block was checked)
+        const double min_x = -e.errPSD_X * e.norm_borg, min_s = std::min(-e.errPSD_S * e.norm_Corg, info.recovery_lambda_min);
+        cone_violation_x = -std::min(min_x, 0.0) / (1.0 + ro.norm_b);
+        cone_violation_s = -std::min(min_s, 0.0) / (1.0 + ro.norm_C);
+        r.postsolve_time_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_post).count();
+        r.presolve_dual_t = info.t_max;
+        r.presolve_recovery_lambda_min = info.recovery_lambda_min;
+        r.presolve_recovery_unchecked_blocks = info.unchecked_blocks;
+        r.presolve_recovery_rounding = info.rounding / (1.0 + ro.norm_C);
+        r.presolve_recovery_delta = info.delta;
+        if (o.output.verbosity >= 1)
+        {
+            printf(" postsolve: the problem as read: eta_p %.3e, eta_d %.3e, eta_g %.3e, pobj %.10e, dobj %.10e (reduced problem: %.3e, %.3e, %.3e; %.3f s)\n",
+                   ro.eta_p, ro.eta_d, ro.eta_g, ro.pobj, ro.dobj, e.errRp, e.errRd, e.relgap, r.postsolve_time_s);
+            if (info.face_levels > 0)
+                printf(" postsolve: duals of the facial rows recovered (%d level(s), delta %.1e of %d tried, t = %.3e); smallest eigenvalue of S on "
+                       "their blocks %.3e, rounding bound %.1e\n",
+                       info.face_levels, info.delta, info.candidates, info.t_max, info.recovery_lambda_min, info.rounding);
+        }
+    }
+    if (presolve_rule)
+    {
+        r.presolve_original_checks = presolve_rule->checks;
+        r.presolve_original_check_failures = presolve_rule->failures;
+    }
     r.final = r.best; // the engine keeps only the returned iterate (Phase 4: BestIterateTracker keeps both)
-    r.eta_p = e.errRp;
-    r.eta_d = e.errRd;
-    r.eta_g = e.relgap;
+    r.eta_p = r.best.eta_p;
+    r.eta_d = r.best.eta_d;
+    r.eta_g = r.best.eta_g;
     const double sign = im.sense == Sense::Maximize ? -1.0 : 1.0;
-    r.pobj = sign * e.pobj + im.objective_offset;
-    r.dobj = sign * e.dobj + im.objective_offset;
-    r.cone_violation_X = e.errPSD_X;
-    r.cone_violation_S = e.errPSD_S;
+    r.pobj = sign * r.best.pobj + im.objective_offset;
+    r.dobj = sign * r.best.dobj + im.objective_offset;
+    r.cone_violation_X = cone_violation_x;
+    r.cone_violation_S = cone_violation_s;
     r.y_solves = e.y_solves;
     r.setup_time_s = e.init_time;
     r.solve_time_s = e.solve_time;
     r.total_time_s = e.total_time;
+    if (im.presolve_ran)
+    {
+        // the presolve belongs to the setup and the postsolve to the solve: both count in the total
+        r.setup_time_s += im.presolve_report.seconds;
+        r.total_time_s += im.presolve_report.seconds + r.postsolve_time_s;
+    }
     r.validation_time_s = e.validation_time_s;
     r.peak_gpu_memory_bytes = e.peak_gpu_mem_bytes;
     r.memory_plan_bytes = im.memory_plan_bytes;
@@ -483,6 +751,16 @@ SolveResult Solver::solve(const WarmStart *warm_start)
     r.aat_nonpositive_pivots = e.linsys_factor.nonpositive_pivots;
     r.presolve_removed_rows = im.presolve_removed;
     r.presolve_message = im.presolve_message;
+    if (im.presolve_ran)
+    {
+        const presolve::Report &pr = im.presolve_report;
+        r.presolve_applied = pr.changed;
+        r.presolve_report_json = pr.json();
+        r.presolve_log = pr.lines;
+        r.presolve_time_s = pr.seconds;
+        r.presolve_removed_rows = static_cast<int>(pr.m_in - pr.m_out);
+        r.presolve_message = pr.summary();
+    }
     r.lobpcg_calls = e.lobpcg_calls;
     r.lobpcg_fallbacks = e.lobpcg_fallbacks;
     r.composite_fallbacks = e.composite_fallbacks;

@@ -68,8 +68,18 @@ In MATLAB, `[X, y, S, info] = cuadmm.solve(At, b, C, K, opts)` (the `+cuadmm` pa
   `psd.large.warmup.switch_tol`. The final products use SYRK on the smaller eigen-side. `Solver::setup` plans the
   PSD workspaces, prints the plan at verbosity 1 and fails early above `psd.large.memory_budget` of the free memory.
 - **Normal equations** (`linsys.backend`): CHOLMOD on the host with the dense factor on the GPU when it is dense
-  (`auto`), the cuSOLVER dense Cholesky (`dense`), cuDSS (`cudss`); `linsys.presolve` removes dependent constraint
-  rows.
+  (`auto`), the cuSOLVER dense Cholesky (`dense`), cuDSS (`cudss`); `linsys.presolve` (`--linsys-presolve`) removes
+  dependent constraint rows.
+- **Presolve** (`presolve.enabled`, `--presolve 1`; off by default): the exact reductions of cuSKY's presolve,
+  adapted to what the ADMM pays for (`src/presolve/`; docs/DECISIONS.md 58-64): empty, duplicate and dependent rows
+  (a nonsingular A A^T for the y-step), facial reduction on constraints <A_i, X> = 0 with A_i semidefinite (orthonormal
+  face bases, applied only within a fill budget on nnz(A)), PSD blocks split into index classes (aggregate sparsity,
+  and the constraints entirely between classes with b = 0 removed: cuSKY's sign symmetry, generalized), 1x1 classes as
+  nonnegative variables. The solution is mapped back (X = T X_r T', y = 0 on the removed rows, the multipliers of the
+  facial rows recovered with a margin taken from the tolerance) and the solve stops only when the residuals of the
+  problem as read and the cone violation of the recovered dual slack meet `algorithm.tol`; the summary's residuals are
+  those of the problem as read (`reduced_eta_*`: the reduced problem's). Where nothing applies it costs a few passes
+  over the data and changes nothing.
 - **Stopping**: the internal KKT residual max(eta_p, eta_d, eta_g) below `algorithm.tol` (1e-4); with
   `validation.interval` the residuals are recomputed on the CPU in the original units and the solve stops only on
   them (external validation, the practical and strict DIMACS tolerances); `algorithm.time_limit` and
@@ -90,6 +100,7 @@ In MATLAB, `[X, y, S, info] = cuadmm.solve(At, b, C, K, opts)` (the `+cuadmm` pa
     src/core          GpuContext, StreamPool, WorkspaceArena, buffers, checks
     src/cone          the cone layer: product, free, nonnegative, PSD (tiers, projectors, policy, kernels)
     src/linsys        NormalSystem and the backends (CHOLMOD, dense cuSOLVER, cuDSS); src/problem/presolve
+    src/presolve      the presolve (reductions, postsolve)
     src/admm          AdmmState, AdmmSolver, the penalty policies; src/termination  the stopping rules, the certificate
     src/options, src/report, src/io, src/solver   the option table, the writers, the readers, the facade
     src/legacy        the ported engine of 1.x (its vectors, scaling, y-step data, histories)

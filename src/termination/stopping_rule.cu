@@ -239,6 +239,9 @@ ValidationRecord ValidatedRule::validate_current_iterate(int iter, double time_s
     }
     for (int j = 0; j < e.con_num; j++)
         y[j] = y[j] / nA[j] * e.Cscale;
+    // the presolve: the iterate of the problem as read (the validator holds the data as read)
+    if (e.validation_lift)
+        e.validation_lift(X, y, S);
 
     rec.result = e.external_validator->evaluate(X.data(), y.data(), S.data(), e.validation.tol, e.validation.threads);
 

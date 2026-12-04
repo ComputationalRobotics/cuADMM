@@ -1,7 +1,9 @@
-// CPU tests of the Phase 7 presolve for dependent constraint rows (problem/presolve.h); no GPU needed
+// CPU tests of the presolve: dependent constraint rows (problem/presolve.h), the reductions and the postsolve
+// (presolve/presolve.h); no GPU needed
 #include <gtest/gtest.h>
 
 #include "presolve_test.hpp"
+#include "presolve_reductions_test.hpp"
 
 int main(int argc, char **argv)
 {

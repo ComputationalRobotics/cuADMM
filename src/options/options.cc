@@ -182,8 +182,22 @@ const std::vector<OptionSpec> &option_table()
         // linsys
         {"linsys.backend", "--backend", "enum", "auto, cholmod, cudss, dense", "auto", "normal-equation backend: auto = cholmod (CHOLMOD on the host; a dense factor on the GPU when it fits), dense (cuSOLVER Cholesky on the device), cudss (cuDSS, when compiled in)"},
         {"linsys.regularization", "--regularization", "double", "", "1e-15", "added to the diagonal of AA^T"},
-        {"linsys.presolve", "--presolve", "bool", "", "false", "remove dependent constraint rows before the factorization"},
+        {"linsys.presolve", "--linsys-presolve", "bool", "", "false", "remove dependent constraint rows before the factorization (the dependent-row step of presolve.enabled alone)"},
         {"linsys.memory_fraction", "--memory-fraction", "double", "", "0.25", "budget of a dense factor as a fraction of free memory"},
+        // presolve
+        {"presolve.enabled", "--presolve", "bool", "", "false", "presolve (exact reductions, ported from cuSKY): empty, duplicate and dependent rows removed, facial reduction (constraints <A_i, X> = 0 with A_i semidefinite), PSD blocks split into index classes (aggregate sparsity; constraints entirely between classes removed); the solution is mapped back (postsolve) and measured on the problem as read"},
+        {"presolve.empty_rows", "--presolve-empty-rows", "bool", "", "true", "remove constraints without entries (b = 0)"},
+        {"presolve.duplicate_rows", "--presolve-duplicate-rows", "bool", "", "true", "remove constraints that are multiples of another (exact, or to 4 ulps)"},
+        {"presolve.dependent_rows", "--presolve-dependent-rows", "bool", "", "true", "remove linearly dependent constraints (peeling, then CHOLMOD on the core)"},
+        {"presolve.facial_reduction", "--presolve-facial-reduction", "bool", "", "true", "facial reduction on constraints <A_i, X> = 0 with A_i semidefinite"},
+        {"presolve.split_blocks", "--presolve-split-blocks", "bool", "", "true", "split PSD blocks along the components of their aggregate sparsity pattern; remove unused indices"},
+        {"presolve.sign_symmetry", "--presolve-sign-symmetry", "bool", "", "true", "with presolve.split_blocks: split PSD blocks further into the finest index classes such that every constraint lies within them or entirely between them (b = 0), and remove the latter (cuSKY's sign symmetry, generalized)"},
+        {"presolve.max_passes", "--presolve-max-passes", "int", "", "20", "passes of the reductions (the depth of the facial reduction)"},
+        {"presolve.fr_max_support", "--presolve-fr-max-support", "int", "", "64", "largest support of a non-diagonal facial certificate (eigenvalue test and face basis)"},
+        {"presolve.fr_max_fill", "--presolve-fr-max-fill", "double", "", "1.25", "a face with an orthonormal basis change is substituted only while nnz(A) grows by at most this factor"},
+        {"presolve.dependent_max_lnz", "--presolve-dependent-max-lnz", "double", "", "4e8", "the dependent-row factorization is skipped above this many nonzeros of its factor"},
+        {"presolve.dual_delta", "--presolve-dual-delta", "double", "", "0", "dual recovery of the faces: the dual slack is made semidefinite up to delta (1 + the largest absolute entry of C) per level of faces; 0: chosen from algorithm.tol (a tenth of it over the levels, then larger or smaller by the cone violation and rounding the recovery leaves)"},
+        {"presolve.check_original", "--presolve-check-original", "bool", "", "true", "stop only when the residuals of the problem as read (after the postsolve) and the cone violation of the recovered dual slack meet algorithm.tol"},
         // certificate
         {"certificate.block_bounds", "--block-bounds", "double_list", "", "none", "per-block bounds R_b of the certified lower bound (comma-separated, one per block; a negative entry: no bound for that block, the bound is then unavailable)"},
         {"certificate.trace_bound", "--trace-bound", "double", "", "none", "the same bound R for every block (paper eq. 30)"},
@@ -319,6 +333,19 @@ void set_option(SolverOptions &o, const std::string &path, const std::string &va
         else if (p == "linsys.regularization") o.linsys.regularization = parse_double(value);
         else if (p == "linsys.presolve") o.linsys.presolve = parse_bool(value);
         else if (p == "linsys.memory_fraction") o.linsys.memory_fraction = parse_double(value);
+        else if (p == "presolve.enabled") o.presolve.enabled = parse_bool(value);
+        else if (p == "presolve.empty_rows") o.presolve.empty_rows = parse_bool(value);
+        else if (p == "presolve.duplicate_rows") o.presolve.duplicate_rows = parse_bool(value);
+        else if (p == "presolve.dependent_rows") o.presolve.dependent_rows = parse_bool(value);
+        else if (p == "presolve.facial_reduction") o.presolve.facial_reduction = parse_bool(value);
+        else if (p == "presolve.split_blocks") o.presolve.split_blocks = parse_bool(value);
+        else if (p == "presolve.sign_symmetry") o.presolve.sign_symmetry = parse_bool(value);
+        else if (p == "presolve.max_passes") o.presolve.max_passes = parse_int(value);
+        else if (p == "presolve.fr_max_support") o.presolve.fr_max_support = parse_int(value);
+        else if (p == "presolve.fr_max_fill") o.presolve.fr_max_fill = parse_double(value);
+        else if (p == "presolve.dependent_max_lnz") o.presolve.dependent_max_lnz = parse_double(value);
+        else if (p == "presolve.dual_delta") o.presolve.dual_delta = parse_double(value);
+        else if (p == "presolve.check_original") o.presolve.check_original = parse_bool(value);
         else if (p == "certificate.block_bounds") o.certificate.block_bounds = parse_double_list(value);
         else if (p == "certificate.trace_bound") o.certificate.trace_bound = value == "none" ? -1.0 : parse_double(value);
         else if (p == "certificate.trace_bound_scale") o.certificate.trace_bound_scale = value == "none" ? -1.0 : parse_double(value);
@@ -406,6 +433,19 @@ std::string get_option(const SolverOptions &o, const std::string &p)
     if (p == "linsys.regularization") return fmt(o.linsys.regularization);
     if (p == "linsys.presolve") return fmt(o.linsys.presolve);
     if (p == "linsys.memory_fraction") return fmt(o.linsys.memory_fraction);
+    if (p == "presolve.enabled") return fmt(o.presolve.enabled);
+    if (p == "presolve.empty_rows") return fmt(o.presolve.empty_rows);
+    if (p == "presolve.duplicate_rows") return fmt(o.presolve.duplicate_rows);
+    if (p == "presolve.dependent_rows") return fmt(o.presolve.dependent_rows);
+    if (p == "presolve.facial_reduction") return fmt(o.presolve.facial_reduction);
+    if (p == "presolve.split_blocks") return fmt(o.presolve.split_blocks);
+    if (p == "presolve.sign_symmetry") return fmt(o.presolve.sign_symmetry);
+    if (p == "presolve.max_passes") return fmt(o.presolve.max_passes);
+    if (p == "presolve.fr_max_support") return fmt(o.presolve.fr_max_support);
+    if (p == "presolve.fr_max_fill") return fmt(o.presolve.fr_max_fill);
+    if (p == "presolve.dependent_max_lnz") return fmt(o.presolve.dependent_max_lnz);
+    if (p == "presolve.dual_delta") return fmt(o.presolve.dual_delta);
+    if (p == "presolve.check_original") return fmt(o.presolve.check_original);
     if (p == "certificate.block_bounds") return fmt_list(o.certificate.block_bounds);
     if (p == "certificate.trace_bound") return fmt_optional_double(o.certificate.trace_bound);
     if (p == "certificate.trace_bound_scale") return fmt_optional_double(o.certificate.trace_bound_scale);
@@ -488,6 +528,21 @@ void SolverOptions::validate() const
         fail("linsys.regularization", "must be in [0, 1e-3]");
     if (!(linsys.memory_fraction > 0.0 && linsys.memory_fraction <= 1.0))
         fail("linsys.memory_fraction", "must be in (0, 1]");
+
+    if (presolve.enabled && linsys.presolve)
+        fail("linsys.presolve", "is the dependent-row step of presolve.enabled alone: use one of them");
+    if (presolve.max_passes < 1)
+        fail("presolve.max_passes", "must be at least 1");
+    if (presolve.fr_max_support < 2)
+        fail("presolve.fr_max_support", "must be at least 2");
+    if (!(presolve.fr_max_fill >= 1.0) || !std::isfinite(presolve.fr_max_fill))
+        fail("presolve.fr_max_fill", "must be a finite number of at least 1");
+    if (!(presolve.dependent_max_lnz >= 0.0))
+        fail("presolve.dependent_max_lnz", "must be non-negative (0: no budget)");
+    if (!(presolve.dual_delta >= 0.0) || presolve.dual_delta > 1e-2)
+        fail("presolve.dual_delta", "must be in [0, 1e-2] (0: automatic)");
+    if (presolve.enabled && (!certificate.block_bounds.empty() || certificate.trace_bound >= 0.0 || certificate.trace_bound_scale >= 0.0))
+        fail("presolve.enabled", "the certified lower bound (certificate.*) refers to the blocks as read and is not computed through the presolve yet: disable one of them");
 
     if (certificate.trace_bound >= 0.0 && !std::isfinite(certificate.trace_bound))
         fail("certificate.trace_bound", "must be finite");

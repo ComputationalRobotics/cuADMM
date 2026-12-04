@@ -51,3 +51,10 @@ of 2.0.1 at main 8fd203c run unchanged in 2.1: the same iterates, bit for bit.
 - The LOBPCG low-rank threshold is 0.05 n (1.x: 0.03 n); the LOBPCG tolerance and the rank-analysis parameters are
   options.
 - The dense-factor rule of the y-step and the CHOLMOD factorization are those of 1.x (`linsys.backend auto`).
+
+## The presolve (after 2.1.0)
+
+- `--presolve` now sets `presolve.enabled` (the reductions ported from cuSKY, docs/CHANGES.md); in 2.1.0 it set
+  `linsys.presolve`, the dependent-row step alone, which is now `--linsys-presolve`. A script that passed
+  `--presolve 1` for the dependent-row step should pass `--linsys-presolve 1`. The two cannot be combined.
+- Without `--presolve 1` nothing changes: the iterates of 2.1.0, bit for bit.

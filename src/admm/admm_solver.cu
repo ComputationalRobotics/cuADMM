@@ -223,8 +223,9 @@ void AdmmSolver::finish(const termination::StopDecision &stop, double solve_time
 
     // validation mode: the best externally evaluated iterate when nothing was validated
     stopping_.finish(e, nonfinite);
-    // the best internal iterate if it is strictly better than the returned one
-    e.returned_best_iterate = tracker_.restore_if_better();
+    // the best internal iterate if it is strictly better than the returned one (not when the rule accepted the last
+    // iterate on its own check)
+    e.returned_best_iterate = stop.converged && stopping_.keeps_converged_iterate() ? false : tracker_.restore_if_better();
 
     /* Cone violations of the returned X and S over all blocks, and certificate of C - A^T y (Phase 5: through the
        product cone's measures) */
