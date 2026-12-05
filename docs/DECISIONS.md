@@ -411,3 +411,17 @@ implementation, deviations from its letter, and open questions, each with its re
     violation to the tolerance with the residuals. cuSKY's further rounds (a least-squares correction of the kept
     multipliers through complementarity, a lift along the identity) are dense in the number of rows and are not
     needed by the instances measured here; they stay open.
+
+## DIMACS errors (2026-12-05)
+
+65. **The DIMACS errors are those of cuSKY's checker: sum normalization, Z = C - A^T y.** The results of the presolve
+    work are reported with cuSKY's independent checker, and a stop on the DIMACS errors is worth its name only if that
+    checker accepts the answer. Two differences mattered. The normalization: node3's max-abs (1 + max |b_i|,
+    1 + max |C_ij|) against the sum (1 + ||b||_1, 1 + ||C||_1); on sh2d_r4_N10 the two differ by 906 for b and 289
+    for C. The slack: with the solver's S, err4 and err6 vanish for an ADMM iterate (S is a projection, complementary
+    to X), so the dual infeasibility showed only in err3; the checker reconstructs Z from y, and the same
+    infeasibility shows in err4 and err6. Changing the normalization alone would have made err3 small and accepted
+    iterates the checker rejects; changing both makes the strict stop the checker's test, computed by the solver.
+    The max-abs normalization stays visible as `max_abs_dimacs_node3`, and the block kinds of the original data,
+    which entered only the old err3, no longer reach the validator.
+

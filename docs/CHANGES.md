@@ -498,8 +498,8 @@ summary and the result only gain entries). With `--presolve 1` (`presolve.enable
   `--linsys-presolve`. The two are exclusive, and the certificate bounds (`certificate.*`) are rejected with the
   presolve (they refer to the blocks as read).
 - Summary keys: `presolve_enabled`, `presolve_applied`, `presolve_time_s`, `postsolve_time_s`, `reduced_eta_p/d/g`,
-  `presolve_dual_t`, `presolve_recovery_lambda_min`, `presolve_recovery_unchecked_blocks`, `presolve_recovery_rounding`,
-  `presolve_recovery_delta`, `presolve_original_checks`,
+  `presolve_dual_t`, `presolve_recovery_lambda_min`, `presolve_recovery_unchecked_blocks`,
+  `presolve_recovery_rounding`, `presolve_recovery_delta`, `presolve_original_checks`,
   `presolve_original_check_failures`, `presolve` (the report: counts per reduction, sizes, the sum of n^3 of the PSD
   blocks before and after). MATLAB: `info.presolve_applied`, `presolve_report`, `presolve_time_s`, `postsolve_time_s`,
   `reduced_eta_*`, `presolve_original_checks`, `presolve_original_check_failures`, `presolve_dual_t`,
@@ -517,3 +517,41 @@ summary and the result only gain entries). With `--presolve 1` (`presolve.enable
   with the presolve 1.01e-4). At tol 1e-6: cnhil10 7.0x, cphil12 2.2x, neu3 1.6x, e_moment_stable_17_0.5_2_2 1.5x,
   neu3g 231x; taha1a reaches the time limit either way, with 68% more iterations and a checker error of 9.5e-6
   against 1.3e-5. On the sh2d problems of the FAU set nothing applies (0.1 to 19 s; 5.8 million rows the most).
+
+## DIMACS errors as cuSKY's checker computes them (2026-12-05)
+
+- The six DIMACS errors of the external validation (`validation.interval`), which the strict stage
+  (`validation.strict_dimacs_tol`, `--strict-dimacs-tol`) and the ranking of the snapshots (B23) use, are now those of
+  cuSKY's independent checker (`tools/dimacs_check.py`, revision 2026-11-28): the sum normalization 1 + ||b||_1 and
+  1 + ||C||_1 (sums of absolute values, C over the full symmetric matrices, the linear and free parts as vectors) and
+  the dual slack reconstructed from y, Z = C - A^T y. So err3 = 0, and the dual infeasibility enters err4
+  (lambda_min of Z; |z_f| for free variables, whose slack must vanish) and err6 = <X, Z>. Until now they were the
+  errors of plato.asu.edu/dimacs/node3.html, with the max-abs normalization 1 + max |b_i| and 1 + max |C_ij| and the
+  solver's S (err3 = ||A^T y + S - C||_K, err4 and err6 with S).
+- Why both. A strict stop must mean that the checker the results are reported with accepts the answer. With S, err4
+  and err6 vanish up to rounding for an ADMM iterate (S is a projection onto the cone, complementary to X), so the
+  dual infeasibility showed only in err3; under the sum normalization alone err3 becomes small, and the stage would
+  accept iterates the checker rejects (FAU sh2d_r3_N05 at tol 1e-4: the checker's err6 2.9e-4). Under the max-abs
+  normalization the stage was stricter than the checker where the norms differ: on sh2d_r4_N10 (||b||_1 = 121917
+  against max |b_i| = 134, ||C||_1 = 576 against max |C_ij| = 1) err3 kept it running to iteration 13500, while the
+  checker's errors, computed by the solver, were within 1e-4 at iteration 6249.
+- Also reported: `max_abs_dimacs_node3`, the same errors with the max-abs normalization (cuSKY's checker reports it
+  under the same name). The validation history CSV gains the column `max_abs_dimacs_node3` and loses `err4_z` and
+  `err6_z`, which are now `dimacs4` and `dimacs6`.
+- API: `ExternalValidator::set_dimacs_kinds` and `SDPSolver::dimacs_kinds` are removed; the block kinds of the
+  original data entered only the DIMACS norm of err3 with S. The problem's `source.dimacs_kinds` stays, as metadata of
+  the readers and formats.
+- Affects only solves with `validation.interval > 0`: the strict stop and the iterate a validating solve returns at a
+  limit. Solves without the external validation keep their iterates bit for bit.
+- Tests: `DimacsValidator.HandComputedSmallProblem` (the new errors and the node3 maximum, by hand) and
+  `DimacsValidator.FreeVariablesAsTheChecker`.
+- Measured (2026-12-05; one H200 and 12 threads per run; every solution checked by cuSKY's checker). On the FAU sh2d
+  problems with `--presolve 1 --validation-interval 500 --strict-dimacs-tol 1e-4`, the validator's six errors agree
+  with the checker's to a relative 1e-7 at every returned iterate. The stop came after 933 iterations (sh2d_r3_N05,
+  15.5 s), 1000 (r4_N05, 197.9 s), 9135 (r3_N10, 619.3 s), 104231 (r2_N15, 956.3 s) and 6249 (r4_N10, 6764 s), where
+  the checker measures 9.36e-5, 2.22e-5, 9.91e-5, 9.98e-5 and 9.93e-5. With the node3 errors and S, the same iterates
+  ran to 1500, 1500, 15000 and 13500 iterations (23.4, 290.3, 1024.5 and 13286 s; r2_N15 was not run that way).
+  r2_N20 reaches the 3600 s limit with or without the strict stage (checker 7.1e-4 and 6.7e-4, the gap). The
+  validation reads the iterates and does not change them: the runs with and without it share their iterates bit for
+  bit, and the per-iteration histories of cphil12, neu3, neu3g and cnhil10 at tol 1e-6, with and without the
+  presolve, are those of b5af90a.

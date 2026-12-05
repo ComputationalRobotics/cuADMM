@@ -82,9 +82,10 @@ In MATLAB, `[X, y, S, info] = cuadmm.solve(At, b, C, K, opts)` (the `+cuadmm` pa
   over the data and changes nothing.
 - **Stopping**: the internal KKT residual max(eta_p, eta_d, eta_g) below `algorithm.tol` (1e-4); with
   `validation.interval` the residuals are recomputed on the CPU in the original units and the solve stops only on
-  them (external validation, the practical and strict DIMACS tolerances); `algorithm.time_limit` and
-  `algorithm.max_iter` return the best iterate. The summary carries the cone violations of X and S and, with
-  `certificate.block_bounds` (or the trace bound), a certified lower bound on the optimal value.
+  them (external validation, the practical and strict DIMACS tolerances; the DIMACS errors are those of cuSKY's
+  checker, with the sum normalization and Z = C - A^T y); `algorithm.time_limit` and `algorithm.max_iter` return
+  the best iterate. The summary carries the cone violations of X and S and, with `certificate.block_bounds` (or the
+  trace bound), a certified lower bound on the optimal value.
 - **Determinism**: every run is reproducible bit for bit on the same GPU model and build (`seed` fixes the Lanczos
   start of the composite warm-up; the medium-tier streams and the batched EVD chunks do not change the bits).
 

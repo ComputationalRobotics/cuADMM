@@ -58,3 +58,15 @@ of 2.0.1 at main 8fd203c run unchanged in 2.1: the same iterates, bit for bit.
   `linsys.presolve`, the dependent-row step alone, which is now `--linsys-presolve`. A script that passed
   `--presolve 1` for the dependent-row step should pass `--linsys-presolve 1`. The two cannot be combined.
 - Without `--presolve 1` nothing changes: the iterates of 2.1.0, bit for bit.
+
+## The DIMACS errors (after 2.1.0)
+
+- `max_abs_dimacs`, the columns `dimacs1`-`dimacs6` of `--validation-history`, the strict stage
+  (`--strict-dimacs-tol`) and the snapshot a validating solve returns at a limit use the DIMACS errors of cuSKY's
+  checker: the sum normalization and Z = C - A^T y (docs/CHANGES.md). Under the max-abs normalization of 2.1.0 they
+  were larger by up to 1 + ||b||_1 over 1 + max |b_i| (err1, err2) and 1 + ||C||_1 over 1 + max |C_ij| (err4), and
+  err3, err4 and err6 used S: a run with `--strict-dimacs-tol` stops at a different iteration. The new errors with the
+  max-abs normalization are `max_abs_dimacs_node3`.
+- Validation history CSV: `max_abs_dimacs_node3` added; `err4_z` and `err6_z` removed (now `dimacs4`, `dimacs6`).
+- C++: `ExternalValidator::set_dimacs_kinds()` and `SDPSolver::dimacs_kinds` removed (the errors no longer depend on
+  the block kinds).

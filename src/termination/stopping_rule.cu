@@ -72,8 +72,6 @@ void ValidatedRule::on_start()
             (int)e.host_b_idx.size(), e.host_b_idx.data(), e.host_b_vals.data(),
             (int)e.host_C_idx.size(), e.host_C_idx.data(), e.host_C_vals.data(),
             e.host_blk_types, e.host_blk_sizes));
-        if (!e.dimacs_kinds.empty())
-            e.external_validator->set_dimacs_kinds(e.dimacs_kinds);
         // the validator keeps its own copy of the problem data
         std::vector<int>().swap(e.host_At_col_ptrs);
         std::vector<int>().swap(e.host_At_row_ids);

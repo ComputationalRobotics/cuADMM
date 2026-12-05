@@ -116,7 +116,7 @@ std::string validation_csv(const SDPSolver &s)
       << "iter,time_s,sigma,trigger,checkpoint,internal_kkt,internal_errRp,internal_errRd,internal_relgap,primal_res,dual_res,"
          "relgap,kkt_full,pobj,dobj,X_cone_violation,X_cone_violation_normb,dual_cone_violation,min_eig_X,min_eig_Z,"
          "X_negative_blocks,finite,validated,failed,validation_s,callback_s,S_cone_violation,min_eig_S,"
-         "dimacs1,dimacs2,dimacs3,dimacs4,dimacs5,dimacs6,max_abs_dimacs,err6_defined,err4_z,err6_z\n";
+         "dimacs1,dimacs2,dimacs3,dimacs4,dimacs5,dimacs6,max_abs_dimacs,max_abs_dimacs_node3,err6_defined\n";
     for (const ValidationRecord &v : s.validation_history)
     {
         const ValidationResult &r = v.result;
@@ -127,7 +127,7 @@ std::string validation_csv(const SDPSolver &s)
           << r.X_negative_blocks << "," << (r.finite ? 1 : 0) << "," << (r.validated ? 1 : 0) << ",\"" << r.failed << "\","
           << v.validation_s << "," << v.callback_s << "," << r.S_cone_violation << "," << r.min_eig_S << ","
           << r.dimacs[0] << "," << r.dimacs[1] << "," << r.dimacs[2] << "," << r.dimacs[3] << "," << r.dimacs[4] << ","
-          << r.dimacs[5] << "," << r.max_abs_dimacs << "," << (r.err6_defined ? 1 : 0) << "," << r.err4_z << "," << r.err6_z << "\n";
+          << r.dimacs[5] << "," << r.max_abs_dimacs << "," << r.max_abs_dimacs_node3 << "," << (r.err6_defined ? 1 : 0) << "\n";
     }
     return f.str();
 }
@@ -417,7 +417,6 @@ void Solver::setup(const ProblemData &problem_as_read)
     e.validation.threads = o.validation.threads;
     e.validation.checkpoint_iterations = o.validation.checkpoint_iterations;
     e.validation.strict_dimacs_tol = o.validation.strict_dimacs_tol;
-    e.dimacs_kinds = problem.source.dimacs_kinds;
     e.validation_lift = nullptr;
     if (im.post && o.validation.interval > 0)
     {
@@ -436,8 +435,6 @@ void Solver::setup(const ProblemData &problem_as_read)
         }
         e.external_validator.reset(new ExternalValidator(qn, qm, qcp.data(), qri.data(), Q.At.val.data(), static_cast<int>(qbi.size()), qbi.data(),
                                                          Q.b.val.data(), static_cast<int>(qci.size()), qci.data(), Q.C.val.data(), qtypes, qsizes));
-        if (!Q.source.dimacs_kinds.empty())
-            e.external_validator->set_dimacs_kinds(Q.source.dimacs_kinds);
         const std::shared_ptr<const presolve::Postsolve> post = im.post;
         const double vtol = recovery_tol(o);
         e.validation_lift = [post, vtol](std::vector<double> &X, std::vector<double> &y, std::vector<double> &S)

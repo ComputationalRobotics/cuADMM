@@ -66,7 +66,7 @@ struct SourceInfo
     std::string format;                      // "txt", "sdpa", "sedumi", "sdpt3", "mosek", "h5"
     std::string path;
     std::vector<std::string> report;         // conversion report, one line per item (mapped, mirrored, merged, simplified)
-    std::vector<char> dimacs_kinds;          // block kinds of the original data for the DIMACS norms ('s' / 'l'); empty: from the cones
+    std::vector<char> dimacs_kinds;          // block kinds of the original data ('s' / 'l'; metadata); empty: from the cones
     // mapping back to the file's block structure (filled by the readers that simplify or reorder blocks)
     std::vector<int> original_block_of;      // for each cone, the index of the original block (-1: new block)
     std::vector<std::int64_t> original_block_sizes;

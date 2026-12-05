@@ -18,16 +18,19 @@
         S cone violation    max_b max(0, -lambda_min(S_b)) / (1 + ||C||)                        (S as returned)
         (also the earlier X-cone measure max_b max(0, -lambda_min(X_b)) / (1 + ||b||))
 
-    and the six error measures of the 7th DIMACS Challenge (Mittelmann, Math. Prog. 95 (2003); plato.asu.edu/dimacs/
-    node3.html) for min <C,X> s.t. A(X) = b, X in K, with z = S:
-        err1 = ||A(X) - b||_2 / (1 + ||b||_inf)          err2 = max(0, -lambda_min,K(X)) / (1 + ||b||_inf)
-        err3 = ||A^T y + S - C||_K / (1 + ||C||_inf)     err4 = max(0, -lambda_min,K(S)) / (1 + ||C||_inf)
-        err5 = (<C,X> - b^T y) / (1 + |<C,X>| + |b^T y|) err6 = <X,S> / (1 + |<C,X>| + |b^T y|)
-    ||.||_K is the DIMACS norm (sum over PSD blocks of Frobenius norms + 2-norm of the linear part), ||.||_inf the
-    largest absolute component (DIMACS's "||.||_1"; for C taken over matrix entries: the svec sqrt(2) is undone),
-    lambda_min,K the minimum over PSD-block eigenvalues and linear components. The block kinds used for these norms
-    are those of the original data (set_dimacs_kinds(); by default 's' blocks are PSD and 'l'/'u' blocks linear).
-    Also the variant with z = C - A^T y (err4_z, err6_z; its err3 is 0).
+    and the six error measures of the 7th DIMACS Challenge for min <C,X> s.t. A(X) = b, X in K, as cuSKY's independent
+    checker computes them (tools/dimacs_check.py of cuSKY, revision 2026-11-28; BRISK 1.6.5's normalization), with the
+    dual slack reconstructed from y, Z = C - A^T y, so that err3 = 0 for every solver:
+        err1 = ||A(X) - b||_2 / (1 + ||b||_1)            err2 = max(0, -lambda_min,K(X)) / (1 + ||b||_1)
+        err3 = 0                                         err4 = max(0, -lambda_min,K(Z), max_f |z_f|) / (1 + ||C||_1)
+        err5 = (<C,X> - b^T y) / (1 + |<C,X>| + |b^T y|) err6 = <X,Z> / (1 + |<C,X>| + |b^T y|)
+    ||b||_1 = sum_i |b_i| and ||C||_1 = sum_ij |C_ij| over the full symmetric matrices (each off-diagonal entry twice;
+    the svec sqrt(2) undone) and the linear and free parts as vectors: the sum normalization. lambda_min,K is the
+    minimum over PSD-block eigenvalues and linear components; free ('u') variables have no cone, and their slack must
+    be 0, so max_f |z_f| enters err4 (the checker's rule). max_abs_dimacs = max_j |err_j| is the measure of the strict
+    stage and of the snapshot ranking. Also reported: max_abs_dimacs_node3, the same errors with the max-abs
+    normalization of plato.asu.edu/dimacs/node3.html (1 + max_i |b_i| and 1 + max_ij |C_ij|), which cuSKY's checker
+    reports as max_abs_dimacs_node3 and cuADMM used, with z = S, until 2026-12-05.
 
     Eigenvalues come from LAPACK dsyevd on each PSD block. For 'l' blocks the smallest entry is used; 'u' blocks have
     no cone. An iterate is validated only if all its entries are finite and every criterion is <= its tolerance. The
@@ -76,14 +79,14 @@ struct ValidationResult
     double min_eig_X = std::numeric_limits<double>::quiet_NaN();
     double min_eig_Z = std::numeric_limits<double>::quiet_NaN();
     double min_eig_S = std::numeric_limits<double>::quiet_NaN();
-    // DIMACS error measures (see above); dimacs[0] = err1 ... dimacs[5] = err6
+    // DIMACS error measures (see above: cuSKY's checker, sum normalization, Z = C - A^T y); dimacs[0] = err1 ...
+    // dimacs[5] = err6
     double dimacs[6] = {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN(),
                         std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN(),
                         std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN()};
-    double max_abs_dimacs = std::numeric_limits<double>::quiet_NaN(); // max_i |err_i| (NaN if any is not finite)
-    bool err6_defined = false;                                         // err2 == err4 == 0 (DIMACS defines err6 then)
-    double err4_z = std::numeric_limits<double>::quiet_NaN();          // variant z = C - A^T y
-    double err6_z = std::numeric_limits<double>::quiet_NaN();
+    double max_abs_dimacs = std::numeric_limits<double>::quiet_NaN();       // max_i |err_i| (NaN if any is not finite)
+    double max_abs_dimacs_node3 = std::numeric_limits<double>::quiet_NaN(); // the same with node3's max-abs normalization
+    bool err6_defined = false;                                               // err2 == err4 == 0 (DIMACS defines err6 then)
     int X_worst_block = -1;
     int X_negative_blocks = 0;
     double certificate_lower_bound_conditional = std::numeric_limits<double>::quiet_NaN();
@@ -114,9 +117,6 @@ public:
     ValidationResult evaluate(const double *X, const double *y, const double *S, const ValidationTolerances &tol,
                               int threads = 1) const;
 
-    // block kinds of the original data for the DIMACS norms ('s': PSD, 'l': linear), one per block
-    void set_dimacs_kinds(const std::vector<char> &kinds);
-
     int vec_len() const { return vec_len_; }
     int con_num() const { return con_num_; }
 
@@ -124,10 +124,12 @@ private:
     int vec_len_, con_num_;
     std::vector<int> At_col_ptrs_, At_row_ids_;
     std::vector<double> At_vals_, b_, C_;
-    std::vector<char> blk_types_, dimacs_kinds_;
+    std::vector<char> blk_types_;
     std::vector<int> blk_sizes_;
     std::vector<long> blk_offsets_;
-    double norm_b_, norm_C_, norm_b_inf_, norm_C_inf_;
+    double norm_b_, norm_C_;           // 2-norms (svec): the practical criteria
+    double norm_b_1_, norm_C_1_;       // DIMACS sum normalization (C over the full symmetric matrices)
+    double norm_b_max_, norm_C_max_;   // node3's max-abs normalization (C over the matrix entries)
 };
 
 #endif // CUADMM_EXTERNAL_VALIDATION_H

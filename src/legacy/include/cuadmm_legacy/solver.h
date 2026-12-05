@@ -286,7 +286,6 @@ public:
     bool strict_validated = false;        // a validated snapshot also had max_abs_dimacs <= strict_dimacs_tol
     int first_strict_iteration = -1;
     double first_strict_time_s = -1.0;
-    std::vector<char> dimacs_kinds;       // block kinds of the original data for the DIMACS norms (empty: from blk types)
     // the presolve (presolve.enabled): maps an unscaled iterate of the reduced problem the engine solves to the
     // problem as read, in place, before the external validation and its callback (empty: no presolve)
     std::function<void(std::vector<double> &X, std::vector<double> &y, std::vector<double> &S)> validation_lift;

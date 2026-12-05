@@ -82,8 +82,8 @@ bool ValidationResult::better_than(const ValidationResult &o) const
 {
     if (validated != o.validated)
         return validated;
-    // B23: validated or not, snapshots are ranked by the maximum DIMACS error (the measure of the strict stage, with
-    // the DIMACS normalizations 1 + ||b||_inf and 1 + ||C||_inf); the practical merit, whose normalizers are
+    // B23: validated or not, snapshots are ranked by the maximum DIMACS error (the measure of the strict stage: cuSKY's
+    // checker, with the normalizations 1 + ||b||_1 and 1 + ||C||_1); the practical merit, whose normalizers are
     // 1 + ||b||_2 and 1 + ||C||_2, decides only when neither snapshot has a finite DIMACS error
     const double a = std::isfinite(max_abs_dimacs) ? max_abs_dimacs : std::numeric_limits<double>::infinity();
     const double b = std::isfinite(o.max_abs_dimacs) ? o.max_abs_dimacs : std::numeric_limits<double>::infinity();
@@ -138,11 +138,17 @@ ExternalValidator::ExternalValidator(
         throw std::invalid_argument("ExternalValidator: the blocks do not match vec_len");
     norm_b_ = norm2(b_);
     norm_C_ = norm2(C_);
-    // DIMACS: largest absolute component; for C over the matrix entries (svec off-diagonals carry a factor sqrt(2))
-    norm_b_inf_ = 0.0;
+    // DIMACS normalizations, over the entries of the matrices (an svec off-diagonal entry is sqrt(2) C_ij): the sum
+    // (cuSKY's checker, BRISK: the full symmetric matrix, so each off-diagonal entry counts twice) and the largest
+    // absolute entry (node3); linear and free blocks as vectors
+    long double b1 = 0, C1 = 0;
+    norm_b_max_ = 0.0;
     for (double v : b_)
-        norm_b_inf_ = std::max(norm_b_inf_, std::fabs(v));
-    norm_C_inf_ = 0.0;
+    {
+        b1 += std::fabs(v);
+        norm_b_max_ = std::max(norm_b_max_, std::fabs(v));
+    }
+    norm_C_max_ = 0.0;
     for (size_t k = 0; k < blk_types_.size(); k++)
     {
         const long off = blk_offsets_[k], n = blk_sizes_[k];
@@ -151,27 +157,21 @@ ExternalValidator::ExternalValidator(
             for (long c = 0; c < n; c++)
                 for (long r = 0; r <= c; r++)
                 {
-                    const double v = C_[off + c * (c + 1) / 2 + r];
-                    norm_C_inf_ = std::max(norm_C_inf_, std::fabs(r == c ? v : v / std::sqrt(2.0)));
+                    const double v = std::fabs(C_[off + c * (c + 1) / 2 + r]);
+                    const double entry = r == c ? v : v / std::sqrt(2.0);
+                    C1 += r == c ? entry : 2 * (long double)entry;
+                    norm_C_max_ = std::max(norm_C_max_, entry);
                 }
         }
         else
             for (long i = off; i < off + n; i++)
-                norm_C_inf_ = std::max(norm_C_inf_, std::fabs(C_[i]));
+            {
+                C1 += std::fabs(C_[i]);
+                norm_C_max_ = std::max(norm_C_max_, std::fabs(C_[i]));
+            }
     }
-    dimacs_kinds_.resize(blk_types_.size());
-    for (size_t k = 0; k < blk_types_.size(); k++)
-        dimacs_kinds_[k] = blk_types_[k] == 's' ? 's' : 'l';
-}
-
-void ExternalValidator::set_dimacs_kinds(const std::vector<char> &kinds)
-{
-    if (kinds.size() != blk_types_.size())
-        throw std::invalid_argument("ExternalValidator::set_dimacs_kinds: one kind per block expected");
-    for (size_t k = 0; k < kinds.size(); k++)
-        if ((kinds[k] != 's' && kinds[k] != 'l') || (kinds[k] == 'l' && blk_types_[k] == 's'))
-            throw std::invalid_argument("ExternalValidator::set_dimacs_kinds: kind must be 's' or 'l' ('l' not for a PSD block)");
-    dimacs_kinds_ = kinds;
+    norm_b_1_ = (double)b1;
+    norm_C_1_ = (double)C1;
 }
 
 ValidationResult ExternalValidator::evaluate(const double *X, const double *y, const double *S,
@@ -330,41 +330,40 @@ ValidationResult ExternalValidator::evaluate(const double *X, const double *y, c
     r.min_eig_Z = min_Z;
     r.min_eig_S = min_S;
 
-    // DIMACS error measures (z = S), with the norms of the original block kinds
+    // DIMACS error measures as cuSKY's checker computes them: Z = C - A^T y (so err3 = 0), the sum normalization;
+    // and the same errors with node3's max-abs normalization
     {
-        long double lin2 = 0, psd_sum = 0, xs = 0, xz = 0;
-        for (size_t k = 0; k < nb; k++)
-        {
-            const long off = blk_offsets_[k], n = blk_sizes_[k];
-            const long len = blk_types_[k] == 's' ? n * (n + 1) / 2 : n;
-            long double bl = 0;
-            for (long i = off; i < off + len; i++)
-                bl += (long double)rd[i] * rd[i];
-            if (dimacs_kinds_[k] == 's')
-                psd_sum += std::sqrt((double)bl);
-            else
-                lin2 += bl;
-        }
+        long double xz = 0;
         for (int i = 0; i < vec_len_; i++)
-        {
-            xs += (long double)X[i] * S[i];
             xz += (long double)X[i] * Z[i];
-        }
-        const double rp2 = norm2(rp), rdK = (double)psd_sum + std::sqrt((double)lin2);
+        // free variables: no cone on x_f, and their slack must vanish (lambda_min of the split pair (z_f, -z_f))
+        double free_z = 0.0;
+        for (size_t k = 0; k < nb; k++)
+            if (blk_types_[k] == 'u')
+                for (long i = blk_offsets_[k]; i < blk_offsets_[k] + blk_sizes_[k]; i++)
+                    free_z = std::max(free_z, std::fabs(Z[i]));
+        const double rp2 = norm2(rp);
+        const double xviol = all_eig_ok ? std::max(0.0, -min_X) : nan;
+        const double zviol = all_eig_ok ? std::max(std::max(0.0, -min_Z), free_z) : nan;
         const double den = 1 + std::fabs((double)pobj) + std::fabs((double)dobj);
-        r.dimacs[0] = rp2 / (1 + norm_b_inf_);
-        r.dimacs[1] = all_eig_ok ? std::max(0.0, -min_X) / (1 + norm_b_inf_) : nan;
-        r.dimacs[2] = rdK / (1 + norm_C_inf_);
-        r.dimacs[3] = all_eig_ok ? std::max(0.0, -min_S) / (1 + norm_C_inf_) : nan;
+        r.dimacs[0] = rp2 / (1 + norm_b_1_);
+        r.dimacs[1] = xviol / (1 + norm_b_1_);
+        r.dimacs[2] = 0.0;
+        r.dimacs[3] = zviol / (1 + norm_C_1_);
         r.dimacs[4] = (double)(pobj - dobj) / den;
-        r.dimacs[5] = (double)xs / den;
-        r.err4_z = all_eig_ok ? std::max(0.0, -min_Z) / (1 + norm_C_inf_) : nan;
-        r.err6_z = (double)xz / den;
+        r.dimacs[5] = (double)xz / den;
         r.err6_defined = r.dimacs[1] == 0.0 && r.dimacs[3] == 0.0;
-        double mx = 0.0;
-        for (double e : r.dimacs)
-            mx = std::isfinite(e) && std::isfinite(mx) ? std::max(mx, std::fabs(e)) : nan;
-        r.max_abs_dimacs = mx;
+        auto max_abs = [&](const double *e, int n)
+        {
+            double mx = 0.0;
+            for (int j = 0; j < n; j++)
+                mx = std::isfinite(e[j]) && std::isfinite(mx) ? std::max(mx, std::fabs(e[j])) : nan;
+            return mx;
+        };
+        r.max_abs_dimacs = max_abs(r.dimacs, 6);
+        const double node3[6] = {rp2 / (1 + norm_b_max_), xviol / (1 + norm_b_max_), 0.0, zviol / (1 + norm_C_max_),
+                                 r.dimacs[4], r.dimacs[5]};
+        r.max_abs_dimacs_node3 = max_abs(node3, 6);
     }
     r.certificate_lower_bound_conditional = (double)dobj + cert;
 

@@ -37,7 +37,7 @@ Generated from the option table of `src/options/options.cc` (`cuadmm_exe --print
 | `validation.interval` | `--validation-interval` | int | `0` | validation-aware stopping: validate every n iterations on the CPU with the original data and stop only on a validated snapshot (0: off) |
 | `validation.tol` | `--validation-tol` | double | `algorithm.tol` | tolerance of every external criterion |
 | `validation.threads` | `--validation-threads` | int | `1` | CPU threads of the external validation |
-| `validation.strict_dimacs_tol` | `--strict-dimacs-tol` | double | `0` | after the validated criteria, continue until max |DIMACS error| <= x (0: stop at the criteria) |
+| `validation.strict_dimacs_tol` | `--strict-dimacs-tol` | double | `0` | after the validated criteria, continue until max |DIMACS error| <= x (0: stop at the criteria); the DIMACS errors of cuSKY's checker: sum normalization, Z = C - A^T y |
 | `validation.checkpoint_iterations` | `--checkpoint-iterations` | int_list | `none` | iterations with an extra validation snapshot |
 | `validation.checkpoint_dir` | `--checkpoint-dir` | string | `none` | save X.txt, y.txt, S.txt of those snapshots in <dir>/iter_<k> |
 | `validation.final_save_dir` | `--final-save-dir` | string | `none` | save the final snapshot of a solve that ends at a safety limit |
