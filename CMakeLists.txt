@@ -175,7 +175,9 @@ set(CUADMM_SOURCES
   src/linsys/normal_system.cc
   src/linsys/direct/cholmod/cholmod_solver.cu
   src/linsys/direct/dense/dense_cusolver_solver.cu
-  src/problem/presolve.cc)
+  src/problem/presolve.cc
+  src/presolve/presolve.cc
+  src/presolve/postsolve.cc)
 # the cuDSS backend (plan Section 11.4) is compiled in only when the library was found
 if(CUADMM_WITH_CUDSS_RESOLVED)
   list(APPEND CUADMM_SOURCES src/linsys/direct/cudss/cudss_solver.cu)
@@ -325,7 +327,8 @@ if(CUADMM_BUILD_TESTS)
     target_compile_definitions(cuadmm_tests PRIVATE CUADMM_HAVE_CUDSS=1) # the end-to-end cuDSS test of the main suite
   endif()
   gtest_discover_tests(cuadmm_linsys_tests DISCOVERY_MODE PRE_TEST)
-  # Phase 7 presolve (CPU only): dependent constraint rows (test/presolve_test.hpp)
+  # the presolve (CPU only): dependent constraint rows (test/presolve_test.hpp), the reductions and the postsolve
+  # (test/presolve_reductions_test.hpp)
   add_executable(cuadmm_presolve_tests test/presolve_tests.cpp)
   target_include_directories(cuadmm_presolve_tests PRIVATE test src)
   target_link_libraries(cuadmm_presolve_tests PRIVATE GTest::gtest_main cuadmm)

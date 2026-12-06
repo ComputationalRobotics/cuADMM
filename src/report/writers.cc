@@ -151,6 +151,17 @@ void append_summary_json(const std::string &path, const std::string &problem_pat
       << ", \"linsys_backend\": " << json_string(r.linsys_backend) << ", \"aat_supernodal\": " << B(r.aat_supernodal)
       << ", \"aat_nnz_L\": " << json_number(r.aat_nnz_L) << ", \"aat_tiny_pivots\": " << r.aat_tiny_pivots
       << ", \"presolve_removed_rows\": " << r.presolve_removed_rows
+      << ", \"presolve_enabled\": " << B(o.presolve.enabled) << ", \"presolve_applied\": " << B(r.presolve_applied)
+      << ", \"presolve_time_s\": " << json_number(r.presolve_time_s) << ", \"postsolve_time_s\": " << json_number(r.postsolve_time_s)
+      << ", \"reduced_eta_p\": " << json_number(r.reduced_eta_p) << ", \"reduced_eta_d\": " << json_number(r.reduced_eta_d)
+      << ", \"reduced_eta_g\": " << json_number(r.reduced_eta_g) << ", \"presolve_dual_t\": " << json_number(r.presolve_dual_t)
+      << ", \"presolve_recovery_lambda_min\": " << json_number(r.presolve_recovery_lambda_min)
+      << ", \"presolve_recovery_unchecked_blocks\": " << r.presolve_recovery_unchecked_blocks
+      << ", \"presolve_recovery_rounding\": " << json_number(r.presolve_recovery_rounding)
+      << ", \"presolve_recovery_delta\": " << json_number(r.presolve_recovery_delta)
+      << ", \"presolve_original_checks\": " << r.presolve_original_checks
+      << ", \"presolve_original_check_failures\": " << r.presolve_original_check_failures
+      << ", \"presolve\": " << (r.presolve_report_json.empty() ? std::string("null") : r.presolve_report_json)
       << ", \"aat_nonpositive_pivots\": " << r.aat_nonpositive_pivots
       << ", \"errRp\": " << json_number(r.eta_p) << ", \"errRd\": " << json_number(r.eta_d) << ", \"relgap\": " << json_number(r.eta_g)
       << ", \"eta_p\": " << json_number(r.eta_p) << ", \"eta_d\": " << json_number(r.eta_d) << ", \"eta_g\": " << json_number(r.eta_g)

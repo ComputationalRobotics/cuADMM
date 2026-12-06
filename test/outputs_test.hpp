@@ -6,8 +6,8 @@
       - a solve performs exactly one y linear solve per iteration, with tau = 1.618;
       - the sigma log records every change of balance_freeze and reproduces the per-iteration sigma history; fixed
         sigma never changes;
-      - the six DIMACS error measures of ExternalValidator on a small problem with hand-computed values, including the
-        block kinds of the DIMACS norm;
+      - the six DIMACS error measures of ExternalValidator (cuSKY's checker: sum normalization, Z = C - A^T y) on a
+        small problem with hand-computed values, the node3 normalization, and free variables;
       - the strict stage (ValidationConfig::strict_dimacs_tol): practical criteria first, then max_abs_DIMACS, and the
         returned iterate at a safety limit;
       - the CLI options --strict-dimacs-tol, --final-save-dir, --sigma-log.
@@ -112,8 +112,9 @@ TEST(SigmaLog, ReproducesTheHistory)
     EXPECT_EQ(f.sig, f.sigma0);
 }
 
-// DIMACS measures on a hand-made problem: blocks 's' 2 (PSD), 'l' 2 (linear) and 'l' 1 (a 1 x 1 PSD block of the
-// original data); two constraints. The expected values are computed here with full matrices (no svec).
+// DIMACS measures on a hand-made problem: blocks 's' 2 (PSD), 'l' 2 (linear) and 'l' 1; two constraints. The expected
+// values are computed here with full matrices (no svec), as cuSKY's checker defines them: Z = C - A^T y (err3 = 0), the
+// sum normalization 1 + ||b||_1, 1 + ||C||_1 (C over the full symmetric matrices), and node3's max-abs one.
 TEST(DimacsValidator, HandComputedSmallProblem)
 {
     const double r2 = std::sqrt(2.0);
@@ -132,38 +133,33 @@ TEST(DimacsValidator, HandComputedSmallProblem)
     auto ip = [](const double a[2][2], const double b[2][2]) { return a[0][0] * b[0][0] + 2 * a[0][1] * b[0][1] + a[1][1] * b[1][1]; };
     const double AX1 = ip(A1, Xm) + 3.0, AX2 = ip(A2, Xm) + 0.5 + 0.1; // lp: 1*3 ; -1*-0.5 ; 1x1: 1*0.1
     const double rp1 = AX1 - 1.0, rp2 = AX2 - 2.0;
-    double R[2][2];
+    double Zm[2][2];
     for (int i = 0; i < 2; i++)
         for (int j = 0; j < 2; j++)
-            R[i][j] = y[0] * A1[i][j] + y[1] * A2[i][j] + Sm[i][j] - Cm[i][j];
-    const double rl0 = y[0] * 1.0 + 0.3 - 2.0, rl1 = y[1] * -1.0 + 0.2 + 4.0, r11 = y[1] * 1.0 - 0.05 - 0.25;
-    const double RF = std::sqrt(R[0][0] * R[0][0] + 2 * R[0][1] * R[0][1] + R[1][1] * R[1][1]);
-    const double binf = 2.0, cinf = 4.0; // max |b_i|; max |C_ij| over matrix entries (0.5 off-diagonal, not 0.5 sqrt 2)
+            Zm[i][j] = Cm[i][j] - y[0] * A1[i][j] - y[1] * A2[i][j];
+    const double zl0 = 2.0 - y[0] * 1.0, zl1 = -4.0 - y[1] * -1.0, z11 = 0.25 - y[1] * 1.0; // linear parts of Z
+    const double b1 = 3.0, C1 = 1.0 + 3.0 + 2 * 0.5 + 2.0 + 4.0 + 0.25; // sums of |b_i| and |C_ij| (full symmetric)
+    const double bmax = 2.0, Cmax = 4.0;                                  // node3: the largest absolute entries
     auto lmin2 = [](const double a[2][2]) { return 0.5 * (a[0][0] + a[1][1]) - std::sqrt(0.25 * (a[0][0] - a[1][1]) * (a[0][0] - a[1][1]) + a[0][1] * a[0][1]); };
-    const double lminX = std::min({lmin2(Xm), 3.0, -0.5, 0.1}), lminS = std::min({lmin2(Sm), 0.3, 0.2, -0.05});
+    const double lminX = std::min({lmin2(Xm), 3.0, -0.5, 0.1}), lminZ = std::min({lmin2(Zm), zl0, zl1, z11});
     const double pobj = ip(Cm, Xm) + 2.0 * 3.0 - 4.0 * -0.5 + 0.25 * 0.1, dobj = 1.0 * y[0] + 2.0 * y[1];
     const double den = 1 + std::fabs(pobj) + std::fabs(dobj);
-    const double xs = ip(Xm, Sm) + 3.0 * 0.3 - 0.5 * 0.2 + 0.1 * -0.05;
-    const double e1 = std::sqrt(rp1 * rp1 + rp2 * rp2) / (1 + binf), e2 = std::max(0.0, -lminX) / (1 + binf);
-    const double e4 = std::max(0.0, -lminS) / (1 + cinf), e5 = (pobj - dobj) / den, e6 = xs / den;
-    // default kinds: the 1 x 1 block counts as linear (one 2-norm over all linear entries)
+    const double xz = ip(Xm, Zm) + 3.0 * zl0 - 0.5 * zl1 + 0.1 * z11;
+    const double rp = std::sqrt(rp1 * rp1 + rp2 * rp2);
+    const double e1 = rp / (1 + b1), e2 = std::max(0.0, -lminX) / (1 + b1), e4 = std::max(0.0, -lminZ) / (1 + C1);
+    const double e5 = (pobj - dobj) / den, e6 = xz / den;
     const ValidationResult d = v.evaluate(X, y, S, ValidationTolerances::all(1e-4));
-    const double e3_lin = (RF + std::sqrt(rl0 * rl0 + rl1 * rl1 + r11 * r11)) / (1 + cinf);
-    const double want[6] = {e1, e2, e3_lin, e4, e5, e6};
+    const double want[6] = {e1, e2, 0.0, e4, e5, e6};
     for (int k = 0; k < 6; k++)
         EXPECT_NEAR(d.dimacs[k], want[k], 1e-13 * std::max(1.0, std::fabs(want[k]))) << "err" << k + 1;
+    EXPECT_EQ(d.dimacs[2], 0.0); // Z is reconstructed from y
     double mx = 0;
     for (double w : want)
         mx = std::max(mx, std::fabs(w));
     EXPECT_NEAR(d.max_abs_dimacs, mx, 1e-13);
-    EXPECT_FALSE(d.err6_defined); // X and S are outside the cone
-    // SDPA kinds: the 1 x 1 block is a PSD block, so its residual enters the norm by itself (|r|)
-    ExternalValidator w(6, 2, cp.data(), ri.data(), av.data(), 2, bi.data(), bv.data(), 6, ci.data(), cv.data(), {'s', 'l', 'l'}, {2, 2, 1});
-    w.set_dimacs_kinds({'s', 'l', 's'});
-    const ValidationResult k = w.evaluate(X, y, S, ValidationTolerances::all(1e-4));
-    EXPECT_NEAR(k.dimacs[2], (RF + std::fabs(r11) + std::sqrt(rl0 * rl0 + rl1 * rl1)) / (1 + cinf), 1e-13);
-    EXPECT_EQ(k.dimacs[0], d.dimacs[0]);
-    EXPECT_THROW(w.set_dimacs_kinds({'l', 'l', 'l'}), std::invalid_argument); // a PSD block cannot be linear
+    const double node3 = std::max({rp / (1 + bmax), std::max(0.0, -lminX) / (1 + bmax), std::max(0.0, -lminZ) / (1 + Cmax), std::fabs(e5), std::fabs(e6)});
+    EXPECT_NEAR(d.max_abs_dimacs_node3, node3, 1e-13);
+    EXPECT_FALSE(d.err6_defined); // X and Z are outside the cone
     // the S cone criterion: max(0, -lambda_min(S_b)) / (1 + ||C||)
     double normC = 0;
     for (double c : cv)
@@ -171,6 +167,25 @@ TEST(DimacsValidator, HandComputedSmallProblem)
     normC = std::sqrt(normC);
     EXPECT_NEAR(d.S_cone_violation, std::max({0.0, -lmin2(Sm), 0.05}) / (1 + normC), 1e-13);
     EXPECT_NE(d.failed.find("S_cone"), std::string::npos);
+}
+
+// Free variables, as cuSKY's checker treats them: no cone on x_f (err2 ignores x_f < 0), and the slack z_f = c_f - A_f'y
+// must vanish, so |z_f| enters err4; ||C||_1 includes c_f. Blocks 'l' 1 and 'u' 1, one constraint x_l + x_f = 1.
+TEST(DimacsValidator, FreeVariablesAsTheChecker)
+{
+    std::vector<int> cp = {0, 2}, ri = {0, 1}, bi = {0}, ci = {0, 1};
+    std::vector<double> av = {1.0, 1.0}, bv = {1.0}, cv = {1.0, 2.0};
+    ExternalValidator v(2, 1, cp.data(), ri.data(), av.data(), 1, bi.data(), bv.data(), 2, ci.data(), cv.data(), {'l', 'u'}, {1, 1});
+    const double X[2] = {1.5, -0.5}, y[1] = {1.0}, S[2] = {0.0, 0.0}; // A(X) = b; Z = C - A^T y = (0, 1)
+    const ValidationResult d = v.evaluate(X, y, S, ValidationTolerances::all(1e-4));
+    const double den = 1 + 0.5 + 1.0; // <C,X> = 1.5 - 1 = 0.5, b'y = 1
+    EXPECT_EQ(d.dimacs[0], 0.0);
+    EXPECT_EQ(d.dimacs[1], 0.0);             // x_f = -0.5 has no cone
+    EXPECT_NEAR(d.dimacs[3], 1.0 / (1 + 3.0), 1e-15); // |z_f| = 1, ||C||_1 = 3
+    EXPECT_NEAR(d.dimacs[4], (0.5 - 1.0) / den, 1e-15);
+    EXPECT_NEAR(d.dimacs[5], -0.5 / den, 1e-15); // <X,Z> = x_f z_f
+    EXPECT_NEAR(d.max_abs_dimacs, 0.25, 1e-15);
+    EXPECT_NEAR(d.max_abs_dimacs_node3, 1.0 / (1 + 2.0), 1e-15); // max |C_i| = 2
 }
 
 // Strict stage: the practical criteria are recorded first, then the solve continues to max_abs_DIMACS <= 1e-6; with

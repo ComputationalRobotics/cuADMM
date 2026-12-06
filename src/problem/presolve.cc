@@ -195,13 +195,27 @@ struct PivotScan
     bool clean = true;          // the factorization completed with no tiny pivot
 };
 
+// the factor would exceed the budget (PresolveOptions::max_lnz): the detection relaxes
+struct FactorBudgetExceeded : std::runtime_error
+{
+    using std::runtime_error::runtime_error;
+};
+
 // factors S (simplicial LDL^T) and scans the pivots; L->minor < n means that CHOLMOD stopped at a zero pivot
-PivotScan factor_and_scan(cholmod_sparse *S, cholmod_factor **L_out, double tiny_rel, cholmod_common *cc)
+PivotScan factor_and_scan(cholmod_sparse *S, cholmod_factor **L_out, double tiny_rel, double max_lnz, cholmod_common *cc)
 {
     cc->status = CHOLMOD_OK;
     cholmod_factor *L = cholmod_analyze(S, cc);
     if (L == nullptr)
         throw std::runtime_error("presolve: cholmod_analyze failed (status " + std::to_string(cc->status) + ")");
+    if (max_lnz > 0.0 && cc->lnz > max_lnz)
+    {
+        const double lnz = cc->lnz;
+        cholmod_free_factor(&L, cc);
+        char buf[160];
+        std::snprintf(buf, sizeof(buf), "the factor would hold %.3g nonzeros, above the budget of %.3g", lnz, max_lnz);
+        throw FactorBudgetExceeded(buf);
+    }
     cholmod_factorize(S, L, cc);
     if (cc->status != CHOLMOD_OK && cc->status != CHOLMOD_NOT_POSDEF)
     {
@@ -323,7 +337,15 @@ PresolveResult presolve(int m, int n, const int *at_colptr, const int *at_rowind
             AtK.reset(kept_columns(n, at_colptr, at_rowind, at_val, kept, cc));
             SparseHolder S(normal_matrix(AtK.p, options.eps, cc), cc);
             cholmod_factor *Lraw = nullptr;
-            const PivotScan scan = factor_and_scan(S.p, &Lraw, options.tiny_pivot_rel, cc);
+            PivotScan scan;
+            try
+            {
+                scan = factor_and_scan(S.p, &Lraw, options.tiny_pivot_rel, options.max_lnz, cc);
+            }
+            catch (const FactorBudgetExceeded &e)
+            {
+                return fail(std::string("detection skipped: ") + e.what());
+            }
             L.reset(Lraw);
             rounds++;
             if (first)

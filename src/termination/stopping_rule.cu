@@ -72,8 +72,6 @@ void ValidatedRule::on_start()
             (int)e.host_b_idx.size(), e.host_b_idx.data(), e.host_b_vals.data(),
             (int)e.host_C_idx.size(), e.host_C_idx.data(), e.host_C_vals.data(),
             e.host_blk_types, e.host_blk_sizes));
-        if (!e.dimacs_kinds.empty())
-            e.external_validator->set_dimacs_kinds(e.dimacs_kinds);
         // the validator keeps its own copy of the problem data
         std::vector<int>().swap(e.host_At_col_ptrs);
         std::vector<int>().swap(e.host_At_row_ids);
@@ -239,6 +237,9 @@ ValidationRecord ValidatedRule::validate_current_iterate(int iter, double time_s
     }
     for (int j = 0; j < e.con_num; j++)
         y[j] = y[j] / nA[j] * e.Cscale;
+    // the presolve: the iterate of the problem as read (the validator holds the data as read)
+    if (e.validation_lift)
+        e.validation_lift(X, y, S);
 
     rec.result = e.external_validator->evaluate(X.data(), y.data(), S.data(), e.validation.tol, e.validation.threads);
 

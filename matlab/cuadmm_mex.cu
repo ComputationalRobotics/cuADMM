@@ -270,6 +270,22 @@ void cuadmm_mex(int nlhs, mxArray *plhs[], int nrhs, const mxArray *prhs[])
         set_field(info, "setup_time_s", mxCreateDoubleScalar(r.setup_time_s));
         set_field(info, "solve_time_s", mxCreateDoubleScalar(r.solve_time_s));
         set_field(info, "y_solves", mxCreateDoubleScalar(static_cast<double>(r.y_solves)));
+        // the presolve (opts.presolve.enabled): when it changed the problem, X, y, S and the residuals above are those
+        // of the problem as read; the solver's residuals of the reduced problem are reduced_eta_*
+        set_field(info, "presolve_applied", mxCreateLogicalScalar(r.presolve_applied));
+        set_field(info, "presolve_report", mxCreateString(r.presolve_report_json.c_str()));
+        set_field(info, "presolve_time_s", mxCreateDoubleScalar(r.presolve_time_s));
+        set_field(info, "postsolve_time_s", mxCreateDoubleScalar(r.postsolve_time_s));
+        set_field(info, "reduced_eta_p", mxCreateDoubleScalar(r.reduced_eta_p));
+        set_field(info, "reduced_eta_d", mxCreateDoubleScalar(r.reduced_eta_d));
+        set_field(info, "reduced_eta_g", mxCreateDoubleScalar(r.reduced_eta_g));
+        // the checks on the problem as read and the dual recovery of the facial rows
+        set_field(info, "presolve_original_checks", mxCreateDoubleScalar(r.presolve_original_checks));
+        set_field(info, "presolve_original_check_failures", mxCreateDoubleScalar(r.presolve_original_check_failures));
+        set_field(info, "presolve_dual_t", mxCreateDoubleScalar(r.presolve_dual_t));
+        set_field(info, "presolve_recovery_lambda_min", mxCreateDoubleScalar(r.presolve_recovery_lambda_min));
+        set_field(info, "presolve_recovery_rounding", mxCreateDoubleScalar(r.presolve_recovery_rounding));
+        set_field(info, "presolve_recovery_delta", mxCreateDoubleScalar(r.presolve_recovery_delta));
         mxArray *history = mxCreateDoubleMatrix(static_cast<mwSize>(r.history.size()), 9, mxREAL);
         double *h = mxGetPr(history);
         const std::size_t n = r.history.size();

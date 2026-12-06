@@ -49,6 +49,9 @@ public:
     // after the stop: restore the iterate the rule wants returned (the validated / best externally evaluated one)
     virtual void finish(SDPSolver &engine, bool nonfinite) { (void)engine; (void)nonfinite; }
     virtual bool validating() const { return false; }
+    // a converged stop accepted the last iterate on a check of the rule's own (the presolve's check on the problem as
+    // read): it is returned as it is, never replaced by an earlier best internal iterate that was not checked
+    virtual bool keeps_converged_iterate() const { return false; }
 };
 
 /// @brief Stop on the internal residual eta < tol, at the iteration cap or the time limit; non-finite residuals throw.

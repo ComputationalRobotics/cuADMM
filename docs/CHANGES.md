@@ -448,3 +448,110 @@ histories and summaries are identical, and on recorded residual sequences for th
   the reference histories and replica cases of `test/data/golden/`) and the tests that replayed them, the tests of
   sGS-ADMM, of the hybrid mode and of Monitor1. New golden data: the balance_freeze trajectories of 8fd203c on two
   recorded residual sequences (`test/data/golden/balance_freeze_changes_*.csv`, `residuals_*.csv`).
+
+## Fix (2026-12-04): cuSPARSE buffers above 2 GiB
+
+The five cuSPARSE work buffers of the setup (the CSC-to-CSR conversion of At, the two SpMVs, the two sparse dot
+products) are allocated with their `size_t` byte counts (`allocate_size_t`) instead of through `allocate`'s `int`,
+which wrapped above 2 GiB into a request of about 1.8e19 bytes and an "out of memory" error on an empty GPU. Found on
+FAU sh2d_r4_N10 (5.8 million constraints, 1.4e8 nonzeros of At: the conversion buffer is 2.3 GB), which now runs
+(28 GB of device memory after the setup, on an H200). Every allocation below 2 GiB is the same as before, so the
+iterates of every problem that ran before are unchanged.
+
+## The presolve (2026-12-04)
+
+Off by default: a run without `presolve.enabled` gives the iterates of 2.1.0 bit for bit (the option table, the
+summary and the result only gain entries). With `--presolve 1` (`presolve.enabled`):
+
+- The exact reductions of cuSKY's presolve (BRISK 1.6.5), adapted to the ADMM (`src/presolve/`, DECISIONS 58-63):
+  empty rows; duplicate rows (exact multiples, proven in exact arithmetic, or to 4 ulps where the svec sqrt(2) breaks
+  exactness; right-hand sides consistent); dependent rows (rows with a private position peeled off first, CHOLMOD on
+  the core within `presolve.dependent_max_lnz`, the span and the right-hand sides verified); facial reduction on rows
+  <A_i, X> = 0 with A_i semidefinite (diagonal certificates of one sign exactly, others by an eigenvalue test on a
+  support of at most `presolve.fr_max_support`; orthonormal face bases; a basis change only within the fill budget
+  `presolve.fr_max_fill` of nnz(A); repeated to depth `presolve.max_passes`); PSD blocks split into index classes
+  (`presolve.split_blocks`: the aggregate sparsity pattern; `presolve.sign_symmetry`: constraints entirely between
+  classes with b = 0 removed, which contains cuSKY's sign-symmetry reduction), unused indices removed, 1x1 classes as
+  nonnegative variables, variables without constraints and with cost >= 0 fixed at 0.
+- The postsolve maps the reduced solution back: X = T X_r T' per block, y = 0 on the removed rows, the multipliers of
+  the facial rows recovered as cuSKY does (the smallest scale t that makes the dual slack semidefinite up to delta per
+  level of faces, by the Schur complement), S = C - A'y off the faces. delta is chosen for the solve's tolerance: a
+  tenth of `algorithm.tol` over the levels, then larger deltas while the rounding of S dominates (t large) or smaller
+  ones while delta's own violation does, the lift with the smallest violation kept (`presolve.dual_delta` > 0 fixes
+  it). A fixed small delta does not work for ADMM: its reduced S is singular on the range of X, so t ~ |G|^2 / delta,
+  compounded over the levels (neu3g, facial reduction of depth 8: delta = 1e-10 gave t = 3.7e23 and lambda_min(C -
+  A'y) = -1e8 in cuSKY's checker; the tolerance's delta gives t = 3e-5 and the checker's DIMACS error 4.9e-5). The
+  residuals, objectives and cone violations that the result, the summary and the console report are those of the
+  problem as read after the postsolve; the solver's residuals of the reduced problem are `reduced_eta_p/d/g`; the
+  history and the iteration table are the reduced problem's.
+- Stopping: with `presolve.check_original` (default) a crossing of `algorithm.tol` by the reduced problem's residuals
+  triggers the postsolve and a check on the problem as read: eta_p, eta_d, eta_g and the cone violation of the
+  recovered S (its smallest eigenvalue on the face blocks, plus the rounding bound of forming it, relative to 1 +
+  ||C||); the solve stops only when that check passes, else it continues to a lower internal target, with at most one
+  further postsolve per tenth of the iterations (`presolve_original_checks`, `presolve_original_check_failures`). The
+  iterate that passed the check is the one returned: the best-iterate restore (an earlier iterate with a smaller
+  internal residual, never checked on the problem as read) applies only at the time and iteration limits. With
+  `validation.interval` the external validation runs on the problem as read (the lifted iterate).
+- Timing: the presolve counts in `setup_time_s`, the postsolve in `total_time_s`; a warm start is given in the
+  problem as read and restricted to the reduced problem.
+- The CLI flag `--presolve` now sets `presolve.enabled`; the dependent-row step alone (`linsys.presolve`, Phase 7) is
+  `--linsys-presolve`. The two are exclusive, and the certificate bounds (`certificate.*`) are rejected with the
+  presolve (they refer to the blocks as read).
+- Summary keys: `presolve_enabled`, `presolve_applied`, `presolve_time_s`, `postsolve_time_s`, `reduced_eta_p/d/g`,
+  `presolve_dual_t`, `presolve_recovery_lambda_min`, `presolve_recovery_unchecked_blocks`,
+  `presolve_recovery_rounding`, `presolve_recovery_delta`, `presolve_original_checks`,
+  `presolve_original_check_failures`, `presolve` (the report: counts per reduction, sizes, the sum of n^3 of the PSD
+  blocks before and after). MATLAB: `info.presolve_applied`, `presolve_report`, `presolve_time_s`, `postsolve_time_s`,
+  `reduced_eta_*`, `presolve_original_checks`, `presolve_original_check_failures`, `presolve_dual_t`,
+  `presolve_recovery_lambda_min`, `presolve_recovery_rounding`, `presolve_recovery_delta` (the gateway was not built
+  against MATLAB here).
+- Tests: `PresolveReductions.*` and `PresolveExact.*` in `cuadmm_presolve_tests` (every reduction on problems with a
+  known optimum: the restricted optimum is optimal for the reduced problem and the lift reproduces it to 1e-13).
+- Measured (2026-12-04; one H200 and 12 threads per run, without and with the presolve back to back on one node;
+  times end to end, the presolve and the postsolve included; every solution checked by cuSKY's `tools/dimacs_check.py`
+  on the problem as read). At tol 1e-4 (900 s): cnhil10 5.4x, cphil12 1.9x, neu3 1.4x, e_moment_stable_17_0.5_2_2,
+  rose15 and taha1a 1.6x faster; neu3g 21x, and its checker error 4.9e-5 against 1.05e-4 without the presolve; fap09
+  (duplicate rows only) 1.0x; G55mc (31 isolated vertices split off a block of 5000) 0.97x; taha1c reaches the time
+  limit either way, with 39% more iterations and a checker error of 1.8e-4 against 3.1e-4; taha1b takes 344 s against
+  216 s, but the run without the presolve stopped when its oscillating gap crossed the tolerance (checker 1.1e-3,
+  with the presolve 1.01e-4). At tol 1e-6: cnhil10 7.0x, cphil12 2.2x, neu3 1.6x, e_moment_stable_17_0.5_2_2 1.5x,
+  neu3g 231x; taha1a reaches the time limit either way, with 68% more iterations and a checker error of 9.5e-6
+  against 1.3e-5. On the sh2d problems of the FAU set nothing applies (0.1 to 19 s; 5.8 million rows the most).
+
+## DIMACS errors as cuSKY's checker computes them (2026-12-05)
+
+- The six DIMACS errors of the external validation (`validation.interval`), which the strict stage
+  (`validation.strict_dimacs_tol`, `--strict-dimacs-tol`) and the ranking of the snapshots (B23) use, are now those of
+  cuSKY's independent checker (`tools/dimacs_check.py`, revision 2026-11-28): the sum normalization 1 + ||b||_1 and
+  1 + ||C||_1 (sums of absolute values, C over the full symmetric matrices, the linear and free parts as vectors) and
+  the dual slack reconstructed from y, Z = C - A^T y. So err3 = 0, and the dual infeasibility enters err4
+  (lambda_min of Z; |z_f| for free variables, whose slack must vanish) and err6 = <X, Z>. Until now they were the
+  errors of plato.asu.edu/dimacs/node3.html, with the max-abs normalization 1 + max |b_i| and 1 + max |C_ij| and the
+  solver's S (err3 = ||A^T y + S - C||_K, err4 and err6 with S).
+- Why both. A strict stop must mean that the checker the results are reported with accepts the answer. With S, err4
+  and err6 vanish up to rounding for an ADMM iterate (S is a projection onto the cone, complementary to X), so the
+  dual infeasibility showed only in err3; under the sum normalization alone err3 becomes small, and the stage would
+  accept iterates the checker rejects (FAU sh2d_r3_N05 at tol 1e-4: the checker's err6 2.9e-4). Under the max-abs
+  normalization the stage was stricter than the checker where the norms differ: on sh2d_r4_N10 (||b||_1 = 121917
+  against max |b_i| = 134, ||C||_1 = 576 against max |C_ij| = 1) err3 kept it running to iteration 13500, while the
+  checker's errors, computed by the solver, were within 1e-4 at iteration 6249.
+- Also reported: `max_abs_dimacs_node3`, the same errors with the max-abs normalization (cuSKY's checker reports it
+  under the same name). The validation history CSV gains the column `max_abs_dimacs_node3` and loses `err4_z` and
+  `err6_z`, which are now `dimacs4` and `dimacs6`.
+- API: `ExternalValidator::set_dimacs_kinds` and `SDPSolver::dimacs_kinds` are removed; the block kinds of the
+  original data entered only the DIMACS norm of err3 with S. The problem's `source.dimacs_kinds` stays, as metadata of
+  the readers and formats.
+- Affects only solves with `validation.interval > 0`: the strict stop and the iterate a validating solve returns at a
+  limit. Solves without the external validation keep their iterates bit for bit.
+- Tests: `DimacsValidator.HandComputedSmallProblem` (the new errors and the node3 maximum, by hand) and
+  `DimacsValidator.FreeVariablesAsTheChecker`.
+- Measured (2026-12-05; one H200 and 12 threads per run; every solution checked by cuSKY's checker). On the FAU sh2d
+  problems with `--presolve 1 --validation-interval 500 --strict-dimacs-tol 1e-4`, the validator's six errors agree
+  with the checker's to a relative 1e-7 at every returned iterate. The stop came after 933 iterations (sh2d_r3_N05,
+  15.5 s), 1000 (r4_N05, 197.9 s), 9135 (r3_N10, 619.3 s), 104231 (r2_N15, 956.3 s) and 6249 (r4_N10, 6764 s), where
+  the checker measures 9.36e-5, 2.22e-5, 9.91e-5, 9.98e-5 and 9.93e-5. With the node3 errors and S, the same iterates
+  ran to 1500, 1500, 15000 and 13500 iterations (23.4, 290.3, 1024.5 and 13286 s; r2_N15 was not run that way).
+  r2_N20 reaches the 3600 s limit with or without the strict stage (checker 7.1e-4 and 6.7e-4, the gap). The
+  validation reads the iterates and does not change them: the runs with and without it share their iterates bit for
+  bit, and the per-iteration histories of cphil12, neu3, neu3g and cnhil10 at tol 1e-6, with and without the
+  presolve, are those of b5af90a.

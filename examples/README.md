@@ -44,7 +44,16 @@ the filter 6x faster than the exact EVD at n = 2000; the warm-up ends at the fir
 `cuadmm_linsys_bench` measures the factorization time and the time per solve of every backend on problem
 directories; `linsys.presolve` removes dependent constraint rows before the factorization:
 
-    cuadmm_exe <problem> --presolve 1 --verbosity 1
+    cuadmm_exe <problem> --linsys-presolve 1 --verbosity 1
+
+## The presolve
+
+The reductions ported from cuSKY (empty, duplicate and dependent rows, facial reduction, PSD blocks split into index
+classes); the solution is mapped back and measured on the problem as read, and the solve stops on those residuals:
+
+    cuadmm_exe <problem> --presolve 1 --verbosity 1                   # the report: one line per reduction
+    cuadmm_exe <problem> --presolve 1 --summary s.json                 # "presolve": the counts, sizes, sum of n^3
+    cuadmm_exe <problem> --presolve 1 --presolve-facial-reduction 0    # one reduction off (presolve.* options)
 
 ## The external validation
 

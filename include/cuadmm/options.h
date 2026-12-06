@@ -52,8 +52,27 @@ struct LinsysOptions
 {
     LinsysBackend backend = LinsysBackend::Auto; // auto = cholmod
     double regularization = 1e-15;
-    bool presolve = false;
+    bool presolve = false; // the dependent-row removal alone (superseded by presolve.enabled, which includes it)
     double memory_fraction = 0.25;
+};
+
+struct PresolveOptions
+{
+    bool enabled = false;          // the presolve (src/presolve/presolve.h): exact reductions, postsolve, original-problem stopping
+    bool empty_rows = true;
+    bool duplicate_rows = true;
+    bool dependent_rows = true;
+    bool facial_reduction = true;
+    bool split_blocks = true;
+    bool sign_symmetry = true;
+    int max_passes = 20;
+    int fr_max_support = 64;       // largest support of a non-diagonal facial certificate
+    double fr_max_fill = 1.25;     // a face with a basis change may grow nnz(A) by at most this factor
+    double dependent_max_lnz = 4e8; // budget of the dependent-row factorization (nonzeros of L)
+    double dual_delta = 0.0;       // the dual recovery of the faces: S >= -delta (1 + max |C_ij|) I per level; 0: chosen
+                                   // from algorithm.tol (a tenth of it over the levels, then by the violation it leaves)
+    bool check_original = true;    // stop only when the residuals of the problem as read and the cone violation of the
+                                   // recovered dual slack meet algorithm.tol
 };
 
 struct CertificateOptions
@@ -127,6 +146,7 @@ struct SolverOptions
     AlgorithmOptions algorithm;
     PenaltyOptions penalty;
     LinsysOptions linsys;
+    PresolveOptions presolve;
     CertificateOptions certificate;
     ValidationOptions validation;
     IoOptions io;

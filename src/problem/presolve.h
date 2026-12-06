@@ -47,6 +47,7 @@ struct PresolveOptions
     double consistency_tol = 1e-8;  // |b_i - z_i^T b_K| <= consistency_tol * max(1, ||b||_inf) for every removed row
     int max_rounds = 20;            // detection rounds (refactorizations) before the presolve gives up (relaxes)
     bool relax_on_failure = true;   // keep all rows when a check fails; false: throw std::runtime_error
+    double max_lnz = 0.0;           // > 0: give up (relax) when the factor would hold more nonzeros than this
 };
 
 /// The correspondence between the full and the reduced constraint rows.

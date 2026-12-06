@@ -91,8 +91,23 @@ struct SolveResult
     bool aat_supernodal = false;
     double aat_nnz_L = 0.0;
     int aat_tiny_pivots = 0, aat_nonpositive_pivots = 0;
-    int presolve_removed_rows = 0;  // dependent constraint rows removed by the presolve (linsys.presolve)
+    int presolve_removed_rows = 0;  // constraint rows removed by the presolve (linsys.presolve or presolve.enabled)
     std::string presolve_message;   // the presolve's one-line report (empty when off)
+    // the presolve (presolve.enabled): when it changed the problem, `best`, `final`, eta_*, pobj and dobj are those of
+    // the problem as read (the reduced problem's solution mapped back by the postsolve and measured there); the
+    // history keeps the solver's residuals of the reduced problem
+    bool presolve_applied = false;
+    std::string presolve_report_json;          // presolve::Report::json() (empty when off)
+    std::vector<std::string> presolve_log;     // one line per reduction
+    double presolve_time_s = 0.0, postsolve_time_s = 0.0;
+    double reduced_eta_p = 0.0, reduced_eta_d = 0.0, reduced_eta_g = 0.0; // the solver's residuals of the reduced problem
+    double presolve_dual_t = 0.0;              // the multiplier scale of the facial rows' dual recovery
+    double presolve_recovery_lambda_min = 0.0; // smallest eigenvalue of S on the faces' blocks after the recovery
+    int presolve_recovery_unchecked_blocks = 0; // face blocks too large for that eigenvalue check
+    double presolve_recovery_rounding = 0.0;    // rounding bound of S on the face blocks, relative to 1 + ||C||
+    double presolve_recovery_delta = 0.0;       // the delta of the dual recovery (relative to 1 + max |C_ij|)
+    int presolve_original_checks = 0;          // residual checks on the problem as read during the solve
+    int presolve_original_check_failures = 0;  // of them, the ones that did not meet the tolerance (the solve went on)
     int lobpcg_calls = 0, lobpcg_fallbacks = 0, composite_fallbacks = 0, jacobi_not_converged = 0;
     int warmup_switch_iteration = -1; // first iteration after the composite warm-up (-1: no warm-up, or it never ended)
     // history

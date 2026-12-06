@@ -353,3 +353,75 @@ implementation, deviations from its letter, and open questions, each with its re
     needs a factorization of each candidate at setup (seconds for cuDSS's first analysis with a cold kernel cache)
     and a rule for which two are "best"; the benchmark report gives the numbers to choose by hand, and the option
     is rejected with a message naming `linsys.backend`. Open item for a later phase.
+
+## The presolve (2026-12-04)
+
+58. **Only exact, verified reductions; the problem as read is the reference.** Every reduction either is proven
+    (exact multiples, diagonal certificates of one sign, the index classes) or is verified before it is applied
+    (dependent rows: the span and the right-hand sides; non-diagonal certificates: an eigenvalue test with a gap), and
+    nothing is changed when a check fails. The solution is mapped back and measured on the problem as read: the
+    residuals cuADMM reports, its stopping test (`presolve.check_original`) and the external validation are those of
+    the problem as read, so a reduction that went wrong shows in the results instead of being hidden by the reduced
+    problem's residuals.
+59. **What the ADMM pays for decides the adaptation.** The y-step factors A A^T once and solves with it every
+    iteration: dependent and duplicate rows (singular A A^T, today regularized by 1e-15 I) are removed, and the
+    sparsity of A is kept: a facial reduction whose face needs a basis change is applied only while nnz(A) grows by
+    at most `presolve.fr_max_fill` (1.25), and certificates with a support above `presolve.fr_max_support` (64) are not
+    used. The full-support rank-one faces cuSKY reduces on G40_mb, G60_mb, G60mc, biomedP, foot, hand, inc_1200,
+    swissroll and tiger_texture (e'Xe = 0 and the like) are therefore not applied: an orthonormal basis of e-perp is
+    dense, and every constraint of the reduced problem would be dense (about 4e9 nonzeros for G40_mb). The cone step
+    decomposes every PSD block every iteration: splitting blocks and removing face dimensions is where the presolve
+    saves per-iteration work (the report gives the sum of n^3 before and after).
+60. **Orthonormal face bases.** The ADMM projects in the Frobenius geometry of its variables. A face X = T X' T' with
+    orthonormal columns of T keeps that geometry (and the norms of b, C and the residuals); the sparse,
+    non-orthogonal bases an interior-point method may use (cuSKY's "factor" lifts) would change the conditioning of
+    every projection. The dual recovery of the facial rows follows cuSKY (a Schur complement on the face and its
+    orthonormal complement, the smallest multiplier scale t that makes S semidefinite up to a delta: decision 64).
+61. **The index classes generalize cuSKY's sign symmetry.** For any partition of a block's indices, the block-diagonal
+    part of a PSD matrix is PSD; if C and every constraint lie either within the classes or entirely between them
+    with b = 0, the block-diagonal part of a feasible X is feasible with the same objective, so the constraints between
+    classes can be removed and the block split, with an exact postsolve (zeros between the classes, y = 0 on the
+    removed rows, S block-diagonal) and both Slater conditions kept. The finest such partition is a union-find fixpoint
+    (`reduce_structure`), and the classes of every sign symmetry (D X D with D = diag(+-1), cuSKY's GF(2) search) are
+    such a partition, so it is at least as fine and needs no elimination over GF(2); without constraints between
+    classes it is the aggregate-sparsity split. The three conditions are checked before the level is applied.
+62. **Not ported.** The group-symmetry reduction (automorphism search, symmetry-adapted bases, the *-algebra): the
+    adapted bases are dense in general (the fill of decision 59) and the instances where cuSKY applies it (neu*,
+    taha1b, fr5, G48_mb) are small; the lifted faces and the faces fixed by small index sets (cancer_100): numerical
+    searches for combinations of constraints, whose postsolve needs the multiplier of a combined row; the free-variable
+    elimination and the trace-bound row (an interior-point method's remedy for free variables; the ADMM projects a
+    free block exactly); the dual form (the ADMM's choice of y-step is fixed); the block scaling (a preconditioner for
+    a first-order method, but not a reduction: on the sh2d problems of the FAU set every PSD index has max |A_ij| = 1,
+    so it would do nothing there). Each is an open item, measurable against the reports of decision 58.
+63. **Off by default.** The presolve changes the iterates of every problem it reduces, and the project's rule is no
+    silent change of results; the evidence (docs/CHANGES.md, the README) supports `--presolve 1` where it reduces,
+    and on problems where nothing applies it costs a few passes over the data (FAU set, one core: 0.3 s for 311149
+    rows, 2.5 s for 986006 rows with 2.4e7 nonzeros, 22 s and 15 GB with the problem itself for 5.8 million rows with
+    1.4e8 nonzeros) and leaves the iterates bit for bit unchanged.
+64. **The dual recovery's delta follows the tolerance, and the stop counts what the recovery leaves.** An interior
+    point's reduced slack is positive definite; the ADMM's is a projection, singular on the range of X, so the
+    multiplier of a facial row needs t ~ |G|^2 / delta (G the coupling of the face to its complement, of the size of the
+    residuals), and over several levels of faces the multipliers of the inner rows enter G of the outer ones: t
+    compounds. With cuSKY's fixed delta (1e-10 of 1 + max |C_ij|) neu3g (depth 8) gave t = 3.7e23, a dual slack that
+    rounding alone makes indefinite by 1e8, and, since the stopping test then compared only eta_p, eta_d and eta_g,
+    a run reported as converged that cuSKY's checker measured at 1.2e8. Now delta is a tenth of the tolerance over the
+    levels (the violation it allows stays below a tenth of the tolerance), adjusted by a short search when the cone
+    violation of S plus the rounding bound of forming it (eps times the largest row sum of the absolute values of its
+    terms, as cuSKY's z_round_est) is still above that, and the stopping test on the problem as read compares that
+    violation to the tolerance with the residuals. cuSKY's further rounds (a least-squares correction of the kept
+    multipliers through complementarity, a lift along the identity) are dense in the number of rows and are not
+    needed by the instances measured here; they stay open.
+
+## DIMACS errors (2026-12-05)
+
+65. **The DIMACS errors are those of cuSKY's checker: sum normalization, Z = C - A^T y.** The results of the presolve
+    work are reported with cuSKY's independent checker, and a stop on the DIMACS errors is worth its name only if that
+    checker accepts the answer. Two differences mattered. The normalization: node3's max-abs (1 + max |b_i|,
+    1 + max |C_ij|) against the sum (1 + ||b||_1, 1 + ||C||_1); on sh2d_r4_N10 the two differ by 906 for b and 289
+    for C. The slack: with the solver's S, err4 and err6 vanish for an ADMM iterate (S is a projection, complementary
+    to X), so the dual infeasibility showed only in err3; the checker reconstructs Z from y, and the same
+    infeasibility shows in err4 and err6. Changing the normalization alone would have made err3 small and accepted
+    iterates the checker rejects; changing both makes the strict stop the checker's test, computed by the solver.
+    The max-abs normalization stays visible as `max_abs_dimacs_node3`, and the block kinds of the original data,
+    which entered only the old err3, no longer reach the validator.
+
